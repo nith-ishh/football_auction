@@ -44,6 +44,10 @@ async function bootstrap() {
     process.exit(0);
   };
 
+  process.on('unhandledRejection', (reason) => {
+    console.error('Unhandled promise rejection (kept server alive):', reason);
+  });
+
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());
 }

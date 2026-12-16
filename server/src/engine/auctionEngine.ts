@@ -146,6 +146,32 @@ export class AuctionEngine {
   }
 
   /**
+   * Executes background timer callbacks safely, reconnecting and retrying once
+   * if a remote PostgreSQL pooler (e.g. Supabase) closed an idle connection (P1017).
+   */
+  private async runSafeTimer(label: string, fn: () => Promise<void>): Promise<void> {
+    if (this.isShuttingDown) return;
+    try {
+      await fn();
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (err?.code === 'P1017' || err?.code === 'P1001' || msg.includes('closed the connection')) {
+        console.warn(`[AuctionEngine:${label}] Transient DB connection drop (${err?.code || 'closed'}), reconnecting and retrying...`);
+        await this.prisma.$connect().catch(() => undefined);
+        await new Promise((r) => setTimeout(r, 250));
+        try {
+          await fn();
+          return;
+        } catch (retryErr) {
+          console.error(`[AuctionEngine:${label}] Retry failed:`, retryErr);
+          return;
+        }
+      }
+      console.error(`[AuctionEngine:${label}] Timer error:`, err);
+    }
+  }
+
+  /**
    * Serializes state-mutating operations per room so simultaneous bids/timers never race.
    */
   private withRoomLock<T>(roomId: string, task: () => Promise<T>): Promise<T> {
@@ -462,7 +488,7 @@ export class AuctionEngine {
           const existingGrace = this.hostGraceTimers.get(roomId);
           if (existingGrace) clearTimeout(existingGrace);
           const timer = setTimeout(() => {
-            void this.handleHostGraceExpired(roomId);
+            void this.runSafeTimer('hostGrace', () => this.handleHostGraceExpired(roomId));
           }, (config.hostGraceSeconds || 45) * 1000);
           this.hostGraceTimers.set(roomId, timer);
         }
@@ -615,7 +641,7 @@ export class AuctionEngine {
     const existing = this.revealTimers.get(roomId);
     if (existing) clearTimeout(existing);
     const timer = setTimeout(() => {
-      void this.openBiddingForCurrentLot(roomId);
+      void this.runSafeTimer('openBidding', () => this.openBiddingForCurrentLot(roomId));
     }, delayMs);
     this.revealTimers.set(roomId, timer);
   }
@@ -653,7 +679,7 @@ export class AuctionEngine {
     const existing = this.activeTimers.get(roomId);
     if (existing) clearTimeout(existing);
     const timer = setTimeout(() => {
-      void this.finalizeActiveLot(roomId);
+      void this.runSafeTimer('finalizeLot', () => this.finalizeActiveLot(roomId));
     }, Math.max(50, delayMs));
     this.activeTimers.set(roomId, timer);
   }
@@ -662,7 +688,7 @@ export class AuctionEngine {
     const existing = this.aiTimers.get(roomId);
     if (existing) clearTimeout(existing);
     const timer = setTimeout(() => {
-      void this.runSingleAIStep(roomId);
+      void this.runSafeTimer('aiStep', () => this.runSingleAIStep(roomId));
     }, 650 + Math.floor(Math.random() * 700));
     this.aiTimers.set(roomId, timer);
   }
@@ -879,7 +905,7 @@ export class AuctionEngine {
         };
 
         return { bidDto, newDeadline };
-      });
+      }, { maxWait: 10000, timeout: 15000 });
 
       this.scheduleLotTimer(input.roomId, result.newDeadline - Date.now());
       this.scheduleAITurn(input.roomId);
@@ -1072,7 +1098,7 @@ export class AuctionEngine {
           player: toPlayerDTO(activePlayer),
         };
       }
-    });
+    }, { maxWait: 10000, timeout: 15000 });
 
     if (!outcome) return;
 
@@ -1092,7 +1118,7 @@ export class AuctionEngine {
     const existing = this.revealTimers.get(roomId);
     if (existing) clearTimeout(existing);
     const timer = setTimeout(() => {
-      void this.advanceToNextLot(roomId);
+      void this.runSafeTimer('advanceNextLot', () => this.advanceToNextLot(roomId));
     }, delayMs);
     this.revealTimers.set(roomId, timer);
   }

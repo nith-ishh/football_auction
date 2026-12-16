@@ -36,6 +36,7 @@ export async function ensureDatabaseReady(options: EnsureDatabaseOptions = {}): 
   const port = options.port ?? Number(process.env.PGLITE_PORT ?? 54329);
   if (options.inMemory) {
     pgliteInstance = new PGlite();
+    await pgliteInstance.waitReady;
   } else {
     const dir =
       options.dataDir ??
@@ -43,9 +44,23 @@ export async function ensureDatabaseReady(options: EnsureDatabaseOptions = {}): 
         ? path.resolve(REPO_ROOT, process.env.PGLITE_DATA_DIR)
         : path.join(REPO_ROOT, 'server', 'data', 'pgdata'));
     fs.mkdirSync(dir, { recursive: true });
-    pgliteInstance = new PGlite(dir);
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        pgliteInstance = new PGlite(dir);
+        await pgliteInstance.waitReady;
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        pgliteInstance = null;
+        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+      }
+    }
+    if (lastErr || !pgliteInstance) {
+      throw lastErr instanceof Error ? lastErr : new Error('PGlite failed to initialize');
+    }
   }
-  await pgliteInstance.waitReady;
 
   socketServer = new PGLiteSocketServer({
     db: pgliteInstance,

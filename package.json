@@ -1,0 +1,24 @@
+{
+  "name": "football-auction-arena",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n SERVER,CLIENT -c green,cyan \"npm run dev:server\" \"npm run dev:client\"",
+    "dev:server": "npm --workspace=server run dev",
+    "dev:client": "npm --workspace=client run dev",
+    "build": "npm --workspace=shared run build && npm --workspace=server run build && npm --workspace=client run build",
+    "db:push": "npm --workspace=server run db:push",
+    "db:seed": "npm --workspace=server run db:seed",
+    "test": "npm --workspace=shared run test && npm --workspace=server run test",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "concurrently": "^9.1.2"
+  }
+}

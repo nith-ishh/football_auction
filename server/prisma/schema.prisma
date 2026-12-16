@@ -1,0 +1,219 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model DatasetSource {
+  id              String   @id @default(cuid())
+  name            String   @unique
+  repository      String
+  license         String
+  attributionText String
+  importedCount   Int
+  importedAt      DateTime @default(now())
+}
+
+model Player {
+  id                 String   @id
+  canonicalKey       String
+  name               String
+  displayName        String
+  ovr                Int
+  primaryPosition    String
+  secondaryPositions String   // JSON string[]
+  positionGroup      String
+  nationality        String
+  nationalityCode    String
+  league             String
+  club               String
+  age                Int?
+  era                String
+  decade             String
+  seasonLabel        String
+  versionType        String   // CURRENT | PRIME | LEGEND
+  isLegend           Boolean  @default(false)
+  isRetired          Boolean  @default(false)
+  cardTier           String
+  ratingSource       String
+  sourceDataset      String
+  sourceLicense      String
+  externalUrl        String?
+  photoUrl           String?
+  basePriceCents     BigInt
+  marketValueCents   BigInt
+  pac                Int
+  sho                Int
+  pas                Int
+  dri                Int
+  def                Int
+  phy                Int
+  gkDiving           Int?
+  gkHandling         Int?
+  gkKicking          Int?
+  gkPositioning      Int?
+  gkReflexes         Int?
+  gkSpeed            Int?
+  playStyles         String   // JSON string[]
+  weakFoot           Int?
+  skillMoves         Int?
+  preferredFoot      String?
+  heightCm           Int?
+  careerSummary      String
+  auctionBucket      String
+  createdAt          DateTime @default(now())
+
+  acquisitions       RoomAcquisition[]
+
+  @@index([canonicalKey])
+  @@index([versionType, ovr])
+  @@index([positionGroup, ovr])
+  @@index([era])
+  @@index([league])
+  @@index([nationality])
+}
+
+model AuctionRoom {
+  id                      String   @id @default(cuid())
+  code                    String   @unique
+  roomName                String
+  mode                    String
+  state                   String
+  previousStateBeforePause String?
+  isPublic                Boolean  @default(true)
+  passwordHash            String?
+  configJson              String
+  hostParticipantId       String
+  exchangeRateUsdInr      Float    @default(84.5)
+  exchangeRateDate        String
+  exchangeRateSource      String
+  exchangeRateFallback    Boolean  @default(false)
+  exchangeRateLocked      Boolean  @default(false)
+  playerQueueJson         String   // JSON string[]
+  unsoldPoolJson          String   // JSON string[]
+  activeLotIndex          Int      @default(0)
+  activeRoundType         String   @default("MAIN") // MAIN | ACCELERATED
+  activePlayerId          String?
+  currentBidCents         BigInt   @default(0)
+  highestBidderId         String?
+  deadlineEpochMs         BigInt?
+  remainingMsWhenPaused   BigInt?
+  extensionsUsed          Int      @default(0)
+  sequenceNumber          Int      @default(0)
+  randomSeed              String
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  participants            RoomParticipant[]
+  acquisitions            RoomAcquisition[]
+  bids                    Bid[]
+  chatMessages            RoomChatMessage[]
+  auditLogs               HostAuditLog[]
+}
+
+model RoomParticipant {
+  id                   String   @id @default(cuid())
+  roomId               String
+  sessionToken         String   @unique
+  displayName          String
+  avatarColor          String
+  isHost               Boolean  @default(false)
+  isReady              Boolean  @default(false)
+  isConnected          Boolean  @default(true)
+  isAI                 Boolean  @default(false)
+  aiDifficulty         String?
+  isRemoved            Boolean  @default(false)
+  clubId               String
+  clubJson             String
+  remainingBudgetCents BigInt
+  totalSpentCents      BigInt   @default(0)
+  hasTemporaryPass     Boolean  @default(false)
+  hasPermanentPass     Boolean  @default(false)
+  shortlistJson        String   @default("[]")
+  formationJson        String?
+  lastSeenAt           DateTime @default(now())
+  createdAt            DateTime @default(now())
+
+  room                 AuctionRoom       @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  acquisitions         RoomAcquisition[]
+  bids                 Bid[]
+
+  @@index([roomId])
+}
+
+model RoomAcquisition {
+  id                 String   @id @default(cuid())
+  roomId             String
+  participantId      String
+  playerId           String
+  canonicalKey       String
+  purchasePriceCents BigInt
+  roundType          String   @default("MAIN")
+  purchasedAt        DateTime @default(now())
+
+  room               AuctionRoom     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  participant        RoomParticipant @relation(fields: [participantId], references: [id], onDelete: Cascade)
+  player             Player          @relation(fields: [playerId], references: [id])
+
+  @@unique([roomId, playerId])
+  @@index([roomId, canonicalKey])
+}
+
+model Bid {
+  id             String   @id @default(cuid())
+  roomId         String
+  participantId  String
+  playerId       String
+  amountCents    BigInt
+  sequenceNumber Int
+  idempotencyKey String
+  createdAt      DateTime @default(now())
+
+  room           AuctionRoom     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  participant    RoomParticipant @relation(fields: [participantId], references: [id], onDelete: Cascade)
+
+  @@unique([roomId, idempotencyKey])
+  @@unique([roomId, playerId, sequenceNumber])
+  @@index([roomId, playerId])
+}
+
+model RoomChatMessage {
+  id            String   @id @default(cuid())
+  roomId        String
+  participantId String?
+  senderName    String
+  clubShortCode String?
+  message       String
+  isSystem      Boolean  @default(false)
+  createdAt     DateTime @default(now())
+
+  room          AuctionRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@index([roomId, createdAt])
+}
+
+model HostAuditLog {
+  id        String   @id @default(cuid())
+  roomId    String
+  actorName String
+  action    String
+  details   String
+  createdAt DateTime @default(now())
+
+  room      AuctionRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@index([roomId, createdAt])
+}
+
+model CurrencyRateCache {
+  id         String   @id // e.g. USD_INR
+  base       String
+  quote      String
+  rate       Float
+  rateDate   String
+  source     String
+  fetchedAt  DateTime @default(now())
+}

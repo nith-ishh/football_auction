@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: football-auction-arena-api
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm --workspace=shared run build && npm --workspace=server run db:generate && npm --workspace=server run build
+    startCommand: npx prisma db push --schema=server/prisma/schema.prisma --skip-generate && node server/dist/index.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 4000
+      - key: DATABASE_URL
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true

@@ -8,7 +8,7 @@
     "client"
   ],
   "scripts": {
-    "dev": "concurrently -k -n SERVER,CLIENT -c green,cyan \"npm run dev:server\" \"npm run dev:client\"",
+    "dev": "npm --workspace=shared run build && concurrently -k -n SERVER,CLIENT -c green,cyan \"npm run dev:server\" \"npm run dev:client\"",
     "dev:server": "npm --workspace=server run dev",
     "dev:client": "npm --workspace=client run dev",
     "build": "npm --workspace=shared run build && npm --workspace=server run build && npm --workspace=client run build",

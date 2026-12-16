@@ -127,6 +127,7 @@ export class AuctionEngine {
   private aiTimers = new Map<string, NodeJS.Timeout>();
   private hostGraceTimers = new Map<string, NodeJS.Timeout>();
   private roomCache = new Map<string, RoomStateDTO>();
+  private processedIdempKeys = new Map<string, Set<string>>();
   private io: SocketIOServer | null = null;
   private isShuttingDown = false;
 
@@ -757,6 +758,179 @@ export class AuctionEngine {
   }): Promise<{ bid: BidDTO; room: RoomStateDTO }> {
     return this.withRoomLock(input.roomId, async () => {
       const now = Date.now();
+      const warmRoom = this.roomCache.get(input.roomId);
+
+      // Fast path when roomCache is warm: validate inside serialized roomLock + persist in 1 atomic PostgreSQL CTE roundtrip!
+      if (warmRoom && warmRoom.activeLot && warmRoom.state === 'BIDDING_OPEN') {
+        const config = warmRoom.config;
+        const lot = warmRoom.activeLot;
+        const participant = warmRoom.participants.find((p) => p.id === input.participantId);
+
+        if (lot.deadlineEpochMs && now > lot.deadlineEpochMs) {
+          throw new Error('Bid arrived after the authoritative server deadline.');
+        }
+
+        const roomKeys = this.processedIdempKeys.get(input.roomId) ?? new Set<string>();
+        const alreadyProcessed = roomKeys.has(input.idempotencyKey);
+        const alreadySold =
+          warmRoom.recentSales.some(
+            (s) =>
+              s.playerId === lot.player.id ||
+              (!config.allowDuplicatePlayers &&
+                warmRoom.participants.some((p) =>
+                  p.squad.some((sq) => sq.player.canonicalKey === lot.player.canonicalKey)
+                ))
+          );
+
+        const requiredMin = getNextMinimumBidCents({
+          basePriceCents: lot.basePriceCents,
+          currentBidCents: lot.currentBidCents,
+          hasHighestBidder: Boolean(lot.highestBidderId),
+          incrementMode: config.incrementMode,
+          fixedIncrementCents: config.fixedIncrementCents,
+          roundType: lot.roundType,
+        });
+
+        const hasGK = participant
+          ? participant.squad.some((s) => s.player.positionGroup === 'GK')
+          : false;
+
+        const validation = validateBidRequest({
+          participantExistsInRoom: Boolean(participant),
+          participantAuthorized: Boolean(participant),
+          auctionState: warmRoom.state,
+          activePlayerId: lot.player.id,
+          bidPlayerId: input.playerId,
+          bidAmountCents: input.amountCents,
+          requiredMinimumBidCents: requiredMin,
+          remainingBudgetCents: participant ? participant.remainingBudgetCents : 0,
+          currentSquadSize: participant ? participant.squadCount : 0,
+          minSquadSize: config.minSquadSize,
+          maxSquadSize: config.maxSquadSize,
+          minAcquisitionPriceCents: config.minAcquisitionPriceCents,
+          enforcePositionMinimums: config.enforcePositionMinimums,
+          hasGoalkeeper: hasGK,
+          activePlayerGroup: lot.player.positionGroup,
+          playerAlreadySold: alreadySold,
+          participantPermanentlyPassed: participant?.hasPermanentPass ?? false,
+          idempotencyAlreadyProcessed: alreadyProcessed,
+          isCurrentHighestBidder: lot.highestBidderId === participant?.id,
+        });
+
+        if (!validation.valid) {
+          throw new Error(validation.reason || 'Bid rejected.');
+        }
+
+        const nextSeq = lot.sequenceNumber + 1;
+        const writeNow = Date.now();
+        const refreshDurationSec =
+          lot.roundType === 'ACCELERATED'
+            ? config.acceleratedTimerSeconds || 10
+            : config.timerSeconds || 15;
+        const oldDeadline = lot.deadlineEpochMs ?? writeNow + refreshDurationSec * 1000;
+        const antiMs = (config.antiSnipingSeconds || 5) * 1000;
+        const remainingMs = oldDeadline - writeNow;
+        const newDeadline = writeNow + refreshDurationSec * 1000;
+        const newExtensions = lot.extensionsUsed + (remainingMs <= antiMs ? 1 : 0);
+        const bidId = crypto.randomUUID();
+        const createdAt = new Date(writeNow);
+
+        // Single atomic PostgreSQL CTE (1 WAN roundtrip instead of 9 sequential transaction roundtrips)
+        const updatedRows = await this.prisma.$queryRaw<Array<{ id: string }>>`
+          WITH upd AS (
+            UPDATE "AuctionRoom"
+            SET
+              "currentBidCents" = ${BigInt(input.amountCents)},
+              "highestBidderId" = ${participant!.id},
+              "sequenceNumber" = ${nextSeq},
+              "deadlineEpochMs" = ${BigInt(newDeadline)},
+              "extensionsUsed" = ${newExtensions},
+              "updatedAt" = ${createdAt}
+            WHERE "id" = ${input.roomId}
+              AND "state" = 'BIDDING_OPEN'
+              AND "activePlayerId" = ${lot.player.id}
+              AND "sequenceNumber" = ${lot.sequenceNumber}
+            RETURNING "id"
+          ),
+          ins AS (
+            INSERT INTO "Bid" ("id", "roomId", "participantId", "playerId", "amountCents", "sequenceNumber", "idempotencyKey", "createdAt")
+            SELECT ${bidId}, "id", ${participant!.id}, ${lot.player.id}, ${BigInt(input.amountCents)}, ${nextSeq}, ${input.idempotencyKey}, ${createdAt}
+            FROM upd
+            RETURNING "id"
+          ),
+          pass_reset AS (
+            UPDATE "RoomParticipant"
+            SET "hasTemporaryPass" = false
+            WHERE "id" = ${participant!.id} AND "hasTemporaryPass" = true AND EXISTS (SELECT 1 FROM upd)
+          )
+          SELECT "id" FROM ins
+        `;
+
+        if (updatedRows.length === 0) {
+          this.roomCache.delete(input.roomId);
+          throw new Error('Auction state changed concurrently; please retry bid.');
+        }
+
+        roomKeys.add(input.idempotencyKey);
+        this.processedIdempKeys.set(input.roomId, roomKeys);
+
+        const bidDto: BidDTO = {
+          id: bidId,
+          sequenceNumber: nextSeq,
+          participantId: participant!.id,
+          participantName: participant!.displayName,
+          clubName: participant!.club.name,
+          clubShortCode: participant!.club.shortCode,
+          clubColor: participant!.club.primaryColor,
+          playerId: lot.player.id,
+          amountCents: input.amountCents,
+          createdAt: createdAt.toISOString(),
+        };
+
+        const nextMinBidCents = getNextMinimumBidCents({
+          basePriceCents: lot.basePriceCents,
+          currentBidCents: input.amountCents,
+          hasHighestBidder: true,
+          incrementMode: config.incrementMode,
+          fixedIncrementCents: config.fixedIncrementCents,
+          roundType: lot.roundType,
+        });
+
+        this.scheduleLotTimer(input.roomId, newDeadline - Date.now());
+        this.scheduleAITurn(input.roomId);
+
+        const roomState: RoomStateDTO = {
+          ...warmRoom,
+          serverTimeEpochMs: Date.now(),
+          participants: warmRoom.participants.map((p) =>
+            p.id === participant!.id ? { ...p, hasTemporaryPass: false } : p
+          ),
+          activeLot: {
+            ...lot,
+            currentBidCents: input.amountCents,
+            highestBidderId: participant!.id,
+            highestBidderName: participant!.displayName,
+            highestBidderClub: participant!.club.name,
+            highestBidderClubCode: participant!.club.shortCode,
+            highestBidderColor: participant!.club.primaryColor,
+            nextMinimumBidCents: nextMinBidCents,
+            deadlineEpochMs: newDeadline,
+            extensionsUsed: newExtensions,
+            sequenceNumber: nextSeq,
+            recentBids: [bidDto, ...lot.recentBids].slice(0, 12),
+          },
+        };
+        this.roomCache.set(input.roomId, roomState);
+
+        if (this.io) {
+          this.io.to(input.roomId).emit('auction:bid_accepted', {
+            bid: bidDto,
+            room: roomState,
+          });
+        }
+        return { bid: bidDto, room: roomState };
+      }
+
       const result = await this.prisma.$transaction(async (tx) => {
         const [room, participant, existingIdemp] = await Promise.all([
           tx.auctionRoom.findUniqueOrThrow({

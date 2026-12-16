@@ -25,15 +25,15 @@ import {
 import {
   CLUB_PRESETS,
   ClubPreset,
+  FIXED_BID_INCREMENTS,
   PlayerDTO,
+  PositionGroup,
   RoomStateDTO,
-  convertBidInputToUsdCents,
-  getApplicableIncrementCents,
-  usdMillionsToCents,
 } from '@faa/shared';
 import { apiFetch, getPublicFrontendOrigin, getSocketBaseUrl, isLocalOrigin } from '../lib/api';
 import { useApp } from '../context/AppContext';
 import { ClubBadge } from '../components/ClubBadge';
+import { ClubSquadDrawer } from '../components/ClubSquadDrawer';
 import { MoneyDisplay } from '../components/MoneyDisplay';
 import { PlayerCard } from '../components/PlayerCard';
 import { SquadAndFormationPanel } from '../components/SquadAndFormationPanel';
@@ -73,10 +73,9 @@ export function RoomPage() {
   const [nowMs, setNowMs] = useState(Date.now());
   const [copiedLink, setCopiedLink] = useState(false);
 
-  // Custom Bid state
-  const [customBidVal, setCustomBidVal] = useState('');
-  const [customBidUnit, setCustomBidUnit] = useState<'USD_M' | 'INR_CR'>('USD_M');
+  // Live chat & Squad Inspector state
   const [chatInput, setChatInput] = useState('');
+  const [inspectedClubId, setInspectedClubId] = useState<string | null>(null);
 
   // Sale overlay state
   const [saleBanner, setSaleBanner] = useState<{
@@ -667,15 +666,6 @@ export function RoomPage() {
   const lot = room.activeLot;
   const isBiddingOpen = room.state === 'BIDDING_OPEN';
   const isFinal5 = isBiddingOpen && timeInfo.remainingSec <= 5;
-  const incStep = lot
-    ? getApplicableIncrementCents(
-        lot.currentBidCents || lot.basePriceCents,
-        room.config.incrementMode,
-        room.config.fixedIncrementCents,
-        lot.roundType
-      )
-    : usdMillionsToCents(1);
-
   const canBid =
     Boolean(me) &&
     isBiddingOpen &&
@@ -685,12 +675,10 @@ export function RoomPage() {
     me!.squadCount < room.config.maxSquadSize &&
     lot!.nextMinimumBidCents <= me!.maxAllowedBidCents;
 
-  const parsedCustomCents = customBidVal
-    ? convertBidInputToUsdCents(
-        Number(customBidVal),
-        customBidUnit,
-        room.exchangeRate.rate
-      )
+  const currentBaseOrBidCents = lot
+    ? lot.highestBidderId
+      ? lot.currentBidCents
+      : lot.basePriceCents
     : 0;
 
   return (
@@ -745,6 +733,15 @@ export function RoomPage() {
               </button>
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={() => setInspectedClubId(me?.id || room.participants[0]?.id || null)}
+            className="flex items-center gap-1.5 rounded-lg border border-[#FFD700]/40 bg-[#FFD700]/10 px-3 py-1.5 text-xs font-bold text-[#FFD700] hover:bg-[#FFD700]/20 cursor-pointer"
+          >
+            <Users className="h-3.5 w-3.5" />
+            Club Squads
+          </button>
 
           {isHost && (
             <div className="flex flex-wrap items-center gap-1.5">
@@ -861,10 +858,31 @@ export function RoomPage() {
                 const budgetPct = Math.round(
                   (p.remainingBudgetCents / Math.max(1, room.config.startingBudgetCents)) * 100
                 );
+                const posCounts: Record<PositionGroup, number> = { GK: 0, DEF: 0, MID: 0, FWD: 0 };
+                let ovrTotal = 0;
+                let topPlayer: { name: string; ovr: number } | null = null;
+                for (const s of p.squad) {
+                  posCounts[s.player.positionGroup]++;
+                  ovrTotal += s.player.ovr;
+                  if (!topPlayer || s.player.ovr > topPlayer.ovr) {
+                    topPlayer = { name: s.player.name, ovr: s.player.ovr };
+                  }
+                }
+                const avgOvr = p.squadCount > 0 ? (ovrTotal / p.squadCount).toFixed(1) : '—';
+
                 return (
                   <div
                     key={p.id}
-                    className={`rounded-xl border p-3 transition-all ${
+                    onClick={() => setInspectedClubId(p.id)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setInspectedClubId(p.id);
+                      }
+                    }}
+                    className={`rounded-xl border p-3 transition-all cursor-pointer hover:border-[#FFD700]/50 ${
                       isHighest
                         ? 'border-[#00E676] bg-[#00E676]/10 shadow-lg shadow-[#00E676]/10'
                         : 'border-white/10 bg-[#17212D]'
@@ -907,7 +925,7 @@ export function RoomPage() {
                     <div className="mt-2 flex items-center justify-between text-[10px] text-[#94A3B8] tabular-nums">
                       <span>
                         Squad: <strong className="text-[#F8FAFC]">{p.squadCount}</strong>/
-                        {room.config.maxSquadSize}
+                        {room.config.maxSquadSize} · Avg <strong className="text-[#FFD700]">{avgOvr}</strong>
                       </span>
                       <span className="flex items-center gap-1.5">
                         {isHighest && (
@@ -934,8 +952,20 @@ export function RoomPage() {
                       </span>
                     </div>
 
+                    <div className="mt-1.5 flex items-center justify-between text-[10px] text-[#94A3B8] tabular-nums">
+                      <span>
+                        GK {posCounts.GK} · DEF {posCounts.DEF} · MID {posCounts.MID} · FWD {posCounts.FWD}
+                      </span>
+                      <span className="text-[#FFD700] font-semibold">
+                        {topPlayer ? `Top: ${topPlayer.ovr}` : 'View Squad →'}
+                      </span>
+                    </div>
+
                     {isHost && p.id !== me?.id && !p.isAI && (
-                      <div className="mt-2 pt-1.5 border-t border-white/10 flex justify-end gap-2 text-[10px]">
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="mt-2 pt-1.5 border-t border-white/10 flex justify-end gap-2 text-[10px]"
+                      >
                         <button
                           type="button"
                           onClick={() =>
@@ -1183,7 +1213,7 @@ export function RoomPage() {
                     </div>
                   </div>
 
-                  {/* Desktop Bidding Controls */}
+                  {/* Desktop Bidding Controls — Fixed 5-Increment System */}
                   {me && (
                     <div className="rounded-xl border border-white/10 bg-[#080D14] p-3.5 space-y-3">
                       <div className="flex flex-wrap items-center justify-between text-xs">
@@ -1198,23 +1228,20 @@ export function RoomPage() {
                         />
                       </div>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {/* Opening Bid Button when no bid has been placed yet */}
+                      {!lot.highestBidderId && (
                         <button
                           type="button"
                           disabled={!canBid || biddingPending}
-                          onClick={() => handlePlaceBid(lot.nextMinimumBidCents)}
-                          className="col-span-2 flex items-center justify-center gap-2 rounded-xl bg-[#00E676] py-3 font-display text-xl font-extrabold uppercase text-[#080D14] hover:brightness-110 disabled:opacity-40 cursor-pointer"
+                          onClick={() => handlePlaceBid(lot.basePriceCents)}
+                          className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#00E676] py-3 font-display text-xl font-extrabold uppercase text-[#080D14] hover:brightness-110 disabled:opacity-40 cursor-pointer"
                         >
                           <Gavel className="h-5 w-5" />
                           <span>
-                            {biddingPending
-                              ? 'Placing Bid...'
-                              : lot.highestBidderId === me.id
-                                ? 'Leading Bid'
-                                : 'Bid'}{' '}
+                            {biddingPending ? 'Placing Bid...' : 'Bid Base Price'}{' '}
                             {!biddingPending && (
                               <MoneyDisplay
-                                cents={lot.nextMinimumBidCents}
+                                cents={lot.basePriceCents}
                                 rateOverride={room.exchangeRate.rate}
                                 modeOverride="USD"
                                 inline
@@ -1222,93 +1249,77 @@ export function RoomPage() {
                             )}
                           </span>
                         </button>
+                      )}
 
-                        <button
-                          type="button"
-                          disabled={!canBid || biddingPending || lot.nextMinimumBidCents + incStep > me.maxAllowedBidCents}
-                          onClick={() => handlePlaceBid(lot.nextMinimumBidCents + incStep)}
-                          className="rounded-xl border border-[#00E676]/40 bg-[#00E676]/10 py-2.5 font-display text-sm font-bold uppercase text-[#00E676] disabled:opacity-35 cursor-pointer"
-                        >
-                          +1 Step
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={!canBid || biddingPending || lot.nextMinimumBidCents + incStep * 3 > me.maxAllowedBidCents}
-                          onClick={() => handlePlaceBid(lot.nextMinimumBidCents + incStep * 3)}
-                          className="rounded-xl border border-[#FFD700]/40 bg-[#FFD700]/10 py-2.5 font-display text-sm font-bold uppercase text-[#FFD700] disabled:opacity-35 cursor-pointer"
-                        >
-                          +3 Steps
-                        </button>
+                      {/* Five Predefined Bid Increment Buttons: +$250K, +$500K, +$750K, +$1M, +$2M */}
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                        {FIXED_BID_INCREMENTS.map((inc) => {
+                          const targetCents = currentBaseOrBidCents + inc.amountCents;
+                          const affordable =
+                            isBiddingOpen &&
+                            lot.highestBidderId !== me.id &&
+                            !me.hasPermanentPass &&
+                            me.squadCount < room.config.maxSquadSize &&
+                            targetCents <= me.maxAllowedBidCents;
+                          return (
+                            <button
+                              key={inc.label}
+                              type="button"
+                              disabled={!affordable || biddingPending}
+                              onClick={() => handlePlaceBid(targetCents)}
+                              className={`flex flex-col items-center justify-center rounded-xl border px-2 py-2.5 transition ${
+                                affordable && !biddingPending
+                                  ? 'border-[#00E676]/50 bg-[#00E676]/15 text-[#F8FAFC] hover:bg-[#00E676] hover:text-[#080D14] cursor-pointer'
+                                  : 'border-white/10 bg-[#111827] text-[#94A3B8]/50 opacity-45 cursor-not-allowed'
+                              }`}
+                            >
+                              <span className="font-display text-base font-extrabold leading-none">
+                                {inc.label}
+                              </span>
+                              <MoneyDisplay
+                                cents={targetCents}
+                                rateOverride={room.exchangeRate.rate}
+                                modeOverride="USD"
+                                className="mt-1 text-[11px] font-bold tabular-nums opacity-90"
+                              />
+                            </button>
+                          );
+                        })}
                       </div>
 
-                      {/* Custom Bid + Pass Buttons */}
-                      <div className="flex flex-wrap items-center gap-2">
-                        <div className="flex flex-1 min-w-[200px] items-center rounded-lg border border-white/15 bg-[#111827] overflow-hidden">
-                          <input
-                            type="number"
-                            step="0.5"
-                            min="0"
-                            value={customBidVal}
-                            onChange={(e) => setCustomBidVal(e.target.value)}
-                            placeholder="Custom bid..."
-                            className="w-full bg-transparent px-3 py-2 text-xs text-white focus:outline-none tabular-nums"
-                          />
-                          <select
-                            value={customBidUnit}
-                            onChange={(e) => setCustomBidUnit(e.target.value as any)}
-                            className="bg-[#17212D] px-2 py-2 text-[11px] font-bold text-[#94A3B8]"
-                          >
-                            <option value="USD_M">$M</option>
-                            <option value="INR_CR">₹ Cr</option>
-                          </select>
+                      {/* Pass / Withdraw Controls */}
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span className="text-[11px] text-[#94A3B8]">
+                          {lot.highestBidderId === me.id
+                            ? 'You currently hold the highest bid.'
+                            : me.hasPermanentPass
+                              ? 'You permanently passed on this player.'
+                              : 'Choose an increment above to bid.'}
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
                           <button
                             type="button"
-                            disabled={!canBid || parsedCustomCents < lot.nextMinimumBidCents}
-                            onClick={() => {
-                              handlePlaceBid(parsedCustomCents);
-                              setCustomBidVal('');
-                            }}
-                            className="bg-[#FFD700] px-3 py-2 text-xs font-extrabold uppercase text-[#080D14] disabled:opacity-40 cursor-pointer"
+                            disabled={!isBiddingOpen || lot.highestBidderId === me.id || me.hasPermanentPass}
+                            onClick={() =>
+                              emitAction('auction:pass', { playerId: lot.player.id, mode: 'TEMPORARY' })
+                            }
+                            className="rounded-lg border border-white/15 bg-[#17212D] px-3 py-1.5 text-xs font-semibold text-[#94A3B8] hover:text-white disabled:opacity-40 cursor-pointer"
                           >
-                            Bid
+                            Pass
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={!isBiddingOpen || lot.highestBidderId === me.id || me.hasPermanentPass}
+                            onClick={() =>
+                              emitAction('auction:pass', { playerId: lot.player.id, mode: 'PERMANENT' })
+                            }
+                            className="flex items-center gap-1 rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-1.5 text-xs font-semibold text-[#EF4444] disabled:opacity-40 cursor-pointer"
+                          >
+                            <Ban className="h-3.5 w-3.5" /> Out
                           </button>
                         </div>
-
-                        <button
-                          type="button"
-                          disabled={!isBiddingOpen || lot.highestBidderId === me.id || me.hasPermanentPass}
-                          onClick={() =>
-                            emitAction('auction:pass', { playerId: lot.player.id, mode: 'TEMPORARY' })
-                          }
-                          className="rounded-lg border border-white/15 bg-[#17212D] px-3 py-2 text-xs font-semibold text-[#94A3B8] hover:text-white disabled:opacity-40 cursor-pointer"
-                        >
-                          Pass
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={!isBiddingOpen || lot.highestBidderId === me.id || me.hasPermanentPass}
-                          onClick={() =>
-                            emitAction('auction:pass', { playerId: lot.player.id, mode: 'PERMANENT' })
-                          }
-                          className="flex items-center gap-1 rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-2 text-xs font-semibold text-[#EF4444] disabled:opacity-40 cursor-pointer"
-                        >
-                          <Ban className="h-3.5 w-3.5" /> Out
-                        </button>
                       </div>
-
-                      {parsedCustomCents > 0 && (
-                        <div className="text-[11px] text-[#94A3B8]">
-                          Rounded custom bid:{' '}
-                          <MoneyDisplay
-                            cents={parsedCustomCents}
-                            rateOverride={room.exchangeRate.rate}
-                            inline
-                            className="text-[#00E676] font-semibold"
-                          />
-                        </div>
-                      )}
                     </div>
                   )}
                 </>
@@ -1480,24 +1491,72 @@ export function RoomPage() {
                       Upcoming preview disabled or end of queue.
                     </div>
                   ) : (
-                    room.upcomingPlayers.map((p) => (
-                      <div
-                        key={p.id}
-                        className="flex items-center justify-between rounded-lg bg-[#17212D] px-3 py-2"
-                      >
-                        <div>
-                          <span className="font-bold text-[#FFD700] mr-2">{p.ovr}</span>
-                          <span className="font-semibold text-[#F8FAFC]">{p.displayName}</span>
-                          <span className="ml-1.5 text-[#94A3B8]">{p.primaryPosition}</span>
-                        </div>
-                        <MoneyDisplay
-                          cents={p.basePriceCents}
-                          rateOverride={room.exchangeRate.rate}
-                          inline
-                          className="text-[#94A3B8]"
-                        />
-                      </div>
-                    ))
+                    room.upcomingPlayers.map((p, idx) => {
+                      const posStyle =
+                        p.positionGroup === 'GK'
+                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                          : p.positionGroup === 'DEF'
+                            ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                            : p.positionGroup === 'MID'
+                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                              : 'bg-rose-500/20 text-rose-300 border-rose-500/40';
+                      const initials = p.name
+                        .split(' ')
+                        .filter(Boolean)
+                        .slice(0, 2)
+                        .map((s) => s[0])
+                        .join('')
+                        .toUpperCase();
+                      return (
+                        <motion.div
+                          key={p.id}
+                          initial={reducedMotion ? false : { opacity: 0, x: 8 }}
+                          animate={{ opacity: 1, x: 0 }}
+                          transition={{ duration: 0.2, delay: idx * 0.04 }}
+                          className="flex items-center justify-between gap-2.5 rounded-xl border border-white/5 bg-[#17212D] p-2.5"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            {p.photoUrl ? (
+                              <img
+                                src={p.photoUrl}
+                                alt={p.name}
+                                loading="lazy"
+                                className="h-9 w-9 rounded-lg object-cover border border-white/15 shrink-0"
+                              />
+                            ) : (
+                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-[#080D14] font-display text-xs font-extrabold text-[#FFD700]">
+                                {initials}
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-display text-base font-extrabold text-[#FFD700] tabular-nums">
+                                  {p.ovr}
+                                </span>
+                                <span className="font-bold text-[#F8FAFC] truncate">
+                                  {p.displayName}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                                <span className={`rounded border px-1.5 py-0.5 font-bold ${posStyle}`}>
+                                  {p.primaryPosition}
+                                </span>
+                                <span className="text-[#94A3B8]">{p.nationality}</span>
+                                <span className="rounded bg-[#080D14] px-1.5 py-0.5 font-semibold text-[#CBD5E1]">
+                                  {p.versionType}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                          <MoneyDisplay
+                            cents={p.basePriceCents}
+                            rateOverride={room.exchangeRate.rate}
+                            className="font-bold text-[#00E676] text-right shrink-0"
+                            secondaryClassName="text-[10px] text-[#94A3B8] text-right"
+                          />
+                        </motion.div>
+                      );
+                    })
                   )}
                 </div>
               )}
@@ -1567,44 +1626,86 @@ export function RoomPage() {
 
       {/* STICKY MOBILE BIDDING BAR (No horizontal or vertical scrolling required to place a bid) */}
       {me && lot && mainTab === 'ARENA' && (
-        <div className="lg:hidden fixed inset-x-0 bottom-0 z-40 border-t border-white/15 bg-[#080D14]/95 px-3 py-2.5 backdrop-blur-md">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-[10px] text-[#94A3B8] truncate">
-                {lot.player.name} ·{' '}
-                <span className={isFinal5 ? 'text-[#EF4444] font-bold' : 'text-[#F8FAFC]'}>
-                  {Math.ceil(timeInfo.remainingSec)}s
-                </span>
-              </div>
-              <MoneyDisplay
-                cents={lot.nextMinimumBidCents}
-                rateOverride={room.exchangeRate.rate}
-                className="font-display text-lg font-extrabold text-[#00E676]"
-                secondaryClassName="text-[10px] text-[#94A3B8]"
-              />
+        <div className="lg:hidden fixed inset-x-0 bottom-0 z-40 border-t border-white/15 bg-[#080D14]/95 px-2.5 py-2 backdrop-blur-md space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <div className="min-w-0 truncate">
+              <strong className="text-[#F8FAFC]">{lot.player.name}</strong> ·{' '}
+              <span className={isFinal5 ? 'text-[#EF4444] font-bold' : 'text-[#00E676] font-bold'}>
+                {Math.ceil(timeInfo.remainingSec)}s
+              </span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              <MoneyDisplay
+                cents={currentBaseOrBidCents}
+                rateOverride={room.exchangeRate.rate}
+                inline
+                className="font-display text-sm font-extrabold text-[#00E676]"
+                secondaryClassName="text-[10px] text-[#94A3B8]"
+              />
               <button
                 type="button"
                 disabled={!isBiddingOpen || lot.highestBidderId === me.id || me.hasPermanentPass}
                 onClick={() =>
                   emitAction('auction:pass', { playerId: lot.player.id, mode: 'TEMPORARY' })
                 }
-                className="rounded-lg border border-white/15 bg-[#17212D] px-3 py-2.5 text-xs font-bold text-[#94A3B8]"
+                className="rounded border border-white/15 bg-[#17212D] px-2 py-1 text-[10px] font-bold text-[#94A3B8]"
               >
                 Pass
               </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-5 gap-1">
+            {!lot.highestBidderId ? (
               <button
                 type="button"
                 disabled={!canBid || biddingPending}
-                onClick={() => handlePlaceBid(lot.nextMinimumBidCents)}
-                className="rounded-lg bg-[#00E676] px-5 py-2.5 font-display text-base font-extrabold uppercase text-[#080D14] disabled:opacity-40"
+                onClick={() => handlePlaceBid(lot.basePriceCents)}
+                className="col-span-5 rounded-lg bg-[#00E676] py-2 font-display text-sm font-extrabold uppercase text-[#080D14] disabled:opacity-40"
               >
-                {biddingPending ? 'Bidding...' : lot.highestBidderId === me.id ? 'Leading' : 'Place Bid'}
+                {biddingPending ? 'Bidding...' : `Place Bid (${(lot.basePriceCents / 100_000_000).toFixed(2).replace(/\.00$/, '')}M)`}
               </button>
-            </div>
+            ) : (
+              FIXED_BID_INCREMENTS.map((inc) => {
+                const targetCents = currentBaseOrBidCents + inc.amountCents;
+                const affordable =
+                  isBiddingOpen &&
+                  lot.highestBidderId !== me.id &&
+                  !me.hasPermanentPass &&
+                  me.squadCount < room.config.maxSquadSize &&
+                  targetCents <= me.maxAllowedBidCents;
+                return (
+                  <button
+                    key={inc.label}
+                    type="button"
+                    disabled={!affordable || biddingPending}
+                    onClick={() => handlePlaceBid(targetCents)}
+                    className="rounded-lg bg-[#00E676] py-1.5 font-display text-xs font-extrabold text-[#080D14] disabled:bg-[#17212D] disabled:text-[#94A3B8]/40"
+                  >
+                    {inc.label}
+                  </button>
+                );
+              })
+            )}
           </div>
         </div>
+      )}
+
+      {/* Real-Time Non-Blocking Club Squads Drawer */}
+      {inspectedClubId && (
+        <ClubSquadDrawer
+          room={room}
+          initialParticipantId={inspectedClubId}
+          myParticipant={me}
+          remainingSec={timeInfo.remainingSec}
+          isBiddingOpen={isBiddingOpen}
+          canBidMin={canBid}
+          biddingPending={biddingPending}
+          onQuickBidMin={() => {
+            if (lot) handlePlaceBid(lot.nextMinimumBidCents);
+          }}
+          onClose={() => setInspectedClubId(null)}
+        />
       )}
     </div>
   );

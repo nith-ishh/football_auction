@@ -1,10 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import {
+  FIXED_BID_INCREMENTS,
   computeSmartBudgetProtection,
   convertBidInputToUsdCents,
   evaluateParticipantTeam,
   getDynamicIncrementCents,
   getNextMinimumBidCents,
+  isValidFixedIncrementAmount,
   rankTeams,
   usdMillionsToCents,
   validateBidRequest,
@@ -53,15 +55,40 @@ function makePlayer(overrides: Partial<PlayerDTO> & { id: string; name: string; 
 }
 
 describe('Bidding & Smart Budget Protection', () => {
-  it('computes dynamic increment brackets accurately', () => {
-    expect(getDynamicIncrementCents(usdMillionsToCents(5))).toBe(usdMillionsToCents(0.5));
-    expect(getDynamicIncrementCents(usdMillionsToCents(10))).toBe(usdMillionsToCents(1));
-    expect(getDynamicIncrementCents(usdMillionsToCents(50))).toBe(usdMillionsToCents(2));
-    expect(getDynamicIncrementCents(usdMillionsToCents(100))).toBe(usdMillionsToCents(5));
-    expect(getDynamicIncrementCents(usdMillionsToCents(200))).toBe(usdMillionsToCents(10));
+  it('computes fixed increment minimum and validates all 5 predefined increments while rejecting arbitrary custom bids', () => {
+    expect(FIXED_BID_INCREMENTS.map((i) => i.label)).toEqual([
+      '+$250K',
+      '+$500K',
+      '+$750K',
+      '+$1M',
+      '+$2M',
+    ]);
+    expect(getDynamicIncrementCents(usdMillionsToCents(5))).toBe(usdMillionsToCents(0.25));
+
+    const current = usdMillionsToCents(20);
+    for (const inc of FIXED_BID_INCREMENTS) {
+      expect(
+        isValidFixedIncrementAmount({
+          bidAmountCents: current + inc.amountCents,
+          basePriceCents: usdMillionsToCents(10),
+          currentBidCents: current,
+          hasHighestBidder: true,
+        })
+      ).toBe(true);
+    }
+
+    // Arbitrary custom amounts must be rejected
+    expect(
+      isValidFixedIncrementAmount({
+        bidAmountCents: current + usdMillionsToCents(1.5),
+        basePriceCents: usdMillionsToCents(10),
+        currentBidCents: current,
+        hasHighestBidder: true,
+      })
+    ).toBe(false);
   });
 
-  it('requires base price on first bid and current + increment thereafter', () => {
+  it('requires base price on first bid and current + $250K minimum thereafter', () => {
     const base = usdMillionsToCents(12);
     expect(
       getNextMinimumBidCents({
@@ -81,7 +108,7 @@ describe('Bidding & Smart Budget Protection', () => {
         incrementMode: 'DYNAMIC',
         fixedIncrementCents: usdMillionsToCents(1),
       })
-    ).toBe(usdMillionsToCents(62));
+    ).toBe(usdMillionsToCents(60.25));
   });
 
   it('protects budget for remaining minimum squad slots', () => {
@@ -107,6 +134,10 @@ describe('Bidding & Smart Budget Protection', () => {
       bidPlayerId: 'p1',
       bidAmountCents: usdMillionsToCents(20),
       requiredMinimumBidCents: usdMillionsToCents(20),
+      basePriceCents: usdMillionsToCents(20),
+      currentBidCents: 0,
+      hasHighestBidder: false,
+      enforceFixedIncrements: true,
       remainingBudgetCents: usdMillionsToCents(100),
       currentSquadSize: 5,
       minSquadSize: 15,
@@ -125,7 +156,24 @@ describe('Bidding & Smart Budget Protection', () => {
     expect(validateBidRequest({ ...baseInput, auctionState: 'PAUSED' }).code).toBe('AUCTION_NOT_OPEN');
     expect(validateBidRequest({ ...baseInput, isCurrentHighestBidder: true }).code).toBe('ALREADY_HIGHEST_BIDDER');
     expect(validateBidRequest({ ...baseInput, participantPermanentlyPassed: true }).code).toBe('PERMANENTLY_PASSED');
-    expect(validateBidRequest({ ...baseInput, bidAmountCents: usdMillionsToCents(85) }).code).toBe('BUDGET_PROTECTION_EXCEEDED');
+    expect(
+      validateBidRequest({
+        ...baseInput,
+        hasHighestBidder: true,
+        currentBidCents: usdMillionsToCents(20),
+        requiredMinimumBidCents: usdMillionsToCents(20.25),
+        bidAmountCents: usdMillionsToCents(23),
+      }).code
+    ).toBe('INVALID_BID_INCREMENT');
+    expect(
+      validateBidRequest({
+        ...baseInput,
+        hasHighestBidder: true,
+        currentBidCents: usdMillionsToCents(81),
+        requiredMinimumBidCents: usdMillionsToCents(81.25),
+        bidAmountCents: usdMillionsToCents(83),
+      }).code
+    ).toBe('BUDGET_PROTECTION_EXCEEDED');
     expect(validateBidRequest({ ...baseInput, idempotencyAlreadyProcessed: true }).code).toBe('DUPLICATE_REQUEST');
   });
 });

@@ -1,17 +1,28 @@
 import { AuctionState, IncrementMode, PositionGroup } from './types.js';
 import { usdMillionsToCents } from './currency.js';
 
+export const FIXED_BID_INCREMENTS = [
+  { label: '+$250K', amountCents: usdMillionsToCents(0.25) },
+  { label: '+$500K', amountCents: usdMillionsToCents(0.5) },
+  { label: '+$750K', amountCents: usdMillionsToCents(0.75) },
+  { label: '+$1M', amountCents: usdMillionsToCents(1) },
+  { label: '+$2M', amountCents: usdMillionsToCents(2) },
+] as const;
+
+export const ALLOWED_BID_INCREMENT_CENTS: number[] = FIXED_BID_INCREMENTS.map(
+  (inc) => inc.amountCents
+);
+
 export interface IncrementBracket {
   upToCents: number | null; // null means infinity
   incrementCents: number;
 }
 
 export const DEFAULT_DYNAMIC_BRACKETS: IncrementBracket[] = [
-  { upToCents: usdMillionsToCents(10), incrementCents: usdMillionsToCents(0.5) }, // < $10M -> $500K
-  { upToCents: usdMillionsToCents(50), incrementCents: usdMillionsToCents(1) }, // $10-50M -> $1M
-  { upToCents: usdMillionsToCents(100), incrementCents: usdMillionsToCents(2) }, // $50-100M -> $2M
-  { upToCents: usdMillionsToCents(200), incrementCents: usdMillionsToCents(5) }, // $100-200M -> $5M
-  { upToCents: null, incrementCents: usdMillionsToCents(10) }, // >= $200M -> $10M
+  { upToCents: usdMillionsToCents(10), incrementCents: usdMillionsToCents(0.25) },
+  { upToCents: usdMillionsToCents(50), incrementCents: usdMillionsToCents(0.5) },
+  { upToCents: usdMillionsToCents(100), incrementCents: usdMillionsToCents(1) },
+  { upToCents: null, incrementCents: usdMillionsToCents(2) },
 ];
 
 export function getDynamicIncrementCents(
@@ -27,19 +38,15 @@ export function getDynamicIncrementCents(
 }
 
 export function getApplicableIncrementCents(
-  currentBidCents: number,
+  _currentBidCents: number,
   incrementMode: IncrementMode,
   fixedIncrementCents: number,
-  roundType: 'MAIN' | 'ACCELERATED' = 'MAIN'
+  _roundType: 'MAIN' | 'ACCELERATED' = 'MAIN'
 ): number {
-  const base =
-    incrementMode === 'FIXED'
-      ? Math.max(usdMillionsToCents(0.1), fixedIncrementCents)
-      : getDynamicIncrementCents(currentBidCents);
-  if (roundType === 'ACCELERATED') {
-    return Math.max(usdMillionsToCents(0.5), Math.floor(base / 2));
+  if (incrementMode === 'FIXED' && ALLOWED_BID_INCREMENT_CENTS.includes(fixedIncrementCents)) {
+    return fixedIncrementCents;
   }
-  return base;
+  return FIXED_BID_INCREMENTS[0].amountCents; // +$250K minimum increment
 }
 
 export function getNextMinimumBidCents(params: {
@@ -62,6 +69,26 @@ export function getNextMinimumBidCents(params: {
   return params.currentBidCents + inc;
 }
 
+export function isValidFixedIncrementAmount(params: {
+  bidAmountCents: number;
+  basePriceCents: number;
+  currentBidCents: number;
+  hasHighestBidder: boolean;
+}): boolean {
+  if (!Number.isInteger(params.bidAmountCents) || params.bidAmountCents <= 0) {
+    return false;
+  }
+  if (!params.hasHighestBidder) {
+    if (params.bidAmountCents === params.basePriceCents) return true;
+    return ALLOWED_BID_INCREMENT_CENTS.some(
+      (inc) => params.bidAmountCents === params.basePriceCents + inc
+    );
+  }
+  return ALLOWED_BID_INCREMENT_CENTS.some(
+    (inc) => params.bidAmountCents === params.currentBidCents + inc
+  );
+}
+
 export interface BudgetProtectionResult {
   remainingRequiredPlayers: number;
   reservedBudgetCents: number;
@@ -70,10 +97,9 @@ export interface BudgetProtectionResult {
 }
 
 /**
- * Smart Budget Protection (Section 16):
+ * Smart Budget Protection:
  * Remaining required players = max(0, minSquadSize - currentSquadSize - 1)
  * Reserved budget = remainingRequiredPlayers * minAcquisitionPriceCents
- * Plus optional mandatory position reserve (e.g. if team has 0 GK and active player is not GK, reserve 1 slot).
  */
 export function computeSmartBudgetProtection(params: {
   remainingBudgetCents: number;
@@ -99,8 +125,6 @@ export function computeSmartBudgetProtection(params: {
     params.minSquadSize - params.currentSquadSize - 1
   );
 
-  // If position minimums are enforced and team lacks a GK while buying a non-GK,
-  // ensure at least 1 post-purchase slot remains reserved for a GK if squad isn't already above min.
   if (
     params.enforcePositionMinimums &&
     params.hasGoalkeeper === false &&
@@ -135,6 +159,10 @@ export interface BidValidationInput {
   bidPlayerId: string;
   bidAmountCents: number;
   requiredMinimumBidCents: number;
+  basePriceCents?: number;
+  currentBidCents?: number;
+  hasHighestBidder?: boolean;
+  enforceFixedIncrements?: boolean;
   remainingBudgetCents: number;
   currentSquadSize: number;
   minSquadSize: number;
@@ -157,7 +185,7 @@ export interface BidValidationResult {
 }
 
 /**
- * Verifies all 12 authoritative bid checks from Section 15.
+ * Verifies all authoritative bid checks including fixed increment enforcement.
  */
 export function validateBidRequest(input: BidValidationInput): BidValidationResult {
   const budgetInfo = computeSmartBudgetProtection({
@@ -250,6 +278,22 @@ export function validateBidRequest(input: BidValidationInput): BidValidationResu
       reason: 'Bid does not meet the required minimum bid amount.',
       maxAllowedBidCents: budgetInfo.maxAllowedBidCents,
     };
+  }
+  if (input.enforceFixedIncrements !== false && input.basePriceCents !== undefined) {
+    const allowed = isValidFixedIncrementAmount({
+      bidAmountCents: input.bidAmountCents,
+      basePriceCents: input.basePriceCents,
+      currentBidCents: input.currentBidCents ?? 0,
+      hasHighestBidder: input.hasHighestBidder ?? false,
+    });
+    if (!allowed) {
+      return {
+        valid: false,
+        code: 'INVALID_BID_INCREMENT',
+        reason: 'Arbitrary custom bids are disabled. Choose one of the 5 allowed increments (+$250K, +$500K, +$750K, +$1M, +$2M).',
+        maxAllowedBidCents: budgetInfo.maxAllowedBidCents,
+      };
+    }
   }
   if (input.bidAmountCents > input.remainingBudgetCents) {
     return {

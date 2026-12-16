@@ -1,6 +1,7 @@
 import {
   AIDifficulty,
   ActiveLotDTO,
+  ALLOWED_BID_INCREMENT_CENTS,
   PlayerDTO,
   PositionGroup,
   RoomConfigDTO,
@@ -113,12 +114,18 @@ export function evaluateAIBidDecision(params: {
   );
   const cappedWillingCents = Math.min(protection.maxAllowedBidCents, rawMaxWillingCents);
 
-  // Ensure bot never bids below base price or required min
+  // Ensure bot never bids below base price or required min, and always uses one of the 5 allowed fixed increments
   if (requiredMin <= cappedWillingCents && requiredMin >= lot.basePriceCents) {
-    // Occasionally Expert bots jump 1 extra step to intimidate, usually bid minimum increment
+    let chosenBid = requiredMin;
+    if (lot.highestBidderId && difficulty === 'EXPERT' && Math.random() < 0.25) {
+      const jumpOption = lot.currentBidCents + ALLOWED_BID_INCREMENT_CENTS[3]; // +$1M
+      if (jumpOption <= cappedWillingCents) {
+        chosenBid = jumpOption;
+      }
+    }
     return {
       action: 'BID',
-      bidAmountCents: requiredMin,
+      bidAmountCents: chosenBid,
       delayMs: 650 + Math.floor(Math.random() * maxReactionDelay),
     };
   }

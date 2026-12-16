@@ -5,6 +5,7 @@ import {
   PlayerVersionType,
   PositionGroup,
   RoomConfigDTO,
+  getPositionGroup,
 } from '@faa/shared';
 
 function safeParseArray(jsonStr: string): string[] {
@@ -198,6 +199,85 @@ export async function queryPlayersPaginated(prisma: PrismaClient, filters: Playe
     pageSize,
     totalPages: Math.max(1, Math.ceil(total / pageSize)),
   };
+}
+
+export interface PositionCategorizable {
+  id: string;
+  primaryPosition?: string;
+  positionGroup?: string;
+}
+
+/**
+ * Categorizes players into GK, DEF, MID, FWD, shuffles each group independently,
+ * randomizes the starting category, and interleaves proportionally so:
+ * - No two consecutive players share a position group whenever >= 2 groups remain.
+ * - No single position category is exhausted early before others.
+ * - Empty position categories are skipped automatically.
+ */
+export function interleaveByPosition<T extends PositionCategorizable>(
+  players: T[],
+  rng: () => number = Math.random
+): T[] {
+  const buckets: Record<PositionGroup, T[]> = {
+    GK: [],
+    DEF: [],
+    MID: [],
+    FWD: [],
+  };
+
+  for (const p of players) {
+    const grp: PositionGroup = p.primaryPosition
+      ? getPositionGroup(p.primaryPosition)
+      : ((p.positionGroup as PositionGroup) || 'MID');
+    buckets[grp].push(p);
+  }
+
+  const queues: Record<PositionGroup, T[]> = {
+    GK: shuffleWithRng(buckets.GK, rng),
+    DEF: shuffleWithRng(buckets.DEF, rng),
+    MID: shuffleWithRng(buckets.MID, rng),
+    FWD: shuffleWithRng(buckets.FWD, rng),
+  };
+
+  const initialCounts: Record<PositionGroup, number> = {
+    GK: queues.GK.length,
+    DEF: queues.DEF.length,
+    MID: queues.MID.length,
+    FWD: queues.FWD.length,
+  };
+
+  const randomizedOrder: PositionGroup[] = shuffleWithRng<PositionGroup>(['GK', 'DEF', 'MID', 'FWD'], rng);
+  const result: T[] = [];
+  let lastGroup: PositionGroup | null = null;
+
+  while (result.length < players.length) {
+    const nonEmpty: PositionGroup[] = randomizedOrder.filter((g) => queues[g].length > 0);
+    if (nonEmpty.length === 0) break;
+
+    const eligible: PositionGroup[] =
+      nonEmpty.length > 1 && lastGroup
+        ? nonEmpty.filter((g) => g !== lastGroup)
+        : nonEmpty;
+
+    // Pick category with highest remaining / initial ratio so categories finish evenly
+    let bestGroup: PositionGroup = eligible[0];
+    let bestRatio = -1;
+    for (const g of eligible) {
+      const ratio = queues[g].length / Math.max(1, initialCounts[g]);
+      if (ratio > bestRatio + 1e-9) {
+        bestRatio = ratio;
+        bestGroup = g;
+      }
+    }
+
+    const nextPlayer = queues[bestGroup].shift();
+    if (nextPlayer) {
+      result.push(nextPlayer);
+      lastGroup = bestGroup;
+    }
+  }
+
+  return result;
 }
 
 function seededRandom(seedStr: string): () => number {
@@ -394,24 +474,17 @@ export async function buildEligiblePoolAndQueue(
   if (config.queueOrder === 'RATING_DESC') {
     ordered = [...selected].sort((a, b) => b.ovr - a.ovr || a.name.localeCompare(b.name));
   } else if (config.queueOrder === 'RANDOM') {
-    ordered = shuffleWithRng(selected, rng);
+    ordered = interleaveByPosition(selected, rng);
   } else if (config.queueOrder === 'ERA_SETS') {
-    const legends = shuffleWithRng(selected.filter((p) => p.versionType === 'LEGEND'), rng);
-    const primes = shuffleWithRng(selected.filter((p) => p.versionType === 'PRIME'), rng);
-    const current = shuffleWithRng(selected.filter((p) => p.versionType === 'CURRENT'), rng);
+    const legends = interleaveByPosition(selected.filter((p) => p.versionType === 'LEGEND'), rng);
+    const primes = interleaveByPosition(selected.filter((p) => p.versionType === 'PRIME'), rng);
+    const current = interleaveByPosition(selected.filter((p) => p.versionType === 'CURRENT'), rng);
     ordered = [...legends, ...primes, ...current];
   } else if (config.queueOrder === 'MARQUEE_THEN_POSITION') {
-    const marquee = shuffleWithRng(selected.filter((p) => p.ovr >= 90), rng);
+    const marquee = interleaveByPosition(selected.filter((p) => p.ovr >= 90), rng);
     const marqueeIds = new Set(marquee.map((m) => m.id));
     const rest = selected.filter((p) => !marqueeIds.has(p.id));
-    const bucketOrder = ['LEGEND', 'MARQUEE', 'GK', 'ST', 'WINGER', 'AM', 'CM', 'DM', 'CB', 'FB', 'YOUNG_TALENT'];
-    const grouped: CandidateRow[] = [];
-    for (const b of bucketOrder) {
-      grouped.push(...shuffleWithRng(rest.filter((p) => p.auctionBucket === b), rng));
-    }
-    const groupedIds = new Set(grouped.map((g) => g.id));
-    const leftover = rest.filter((p) => !groupedIds.has(p.id));
-    ordered = [...marquee, ...grouped, ...leftover];
+    ordered = [...marquee, ...interleaveByPosition(rest, rng)];
   }
 
   const positionCounts: Record<PositionGroup, number> = { GK: 0, DEF: 0, MID: 0, FWD: 0 };

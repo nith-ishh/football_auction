@@ -8,10 +8,11 @@ import request from 'supertest';
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { PrismaClient } from '@prisma/client';
-import { CLUB_PRESETS, usdMillionsToCents } from '@faa/shared';
+import { CLUB_PRESETS, FIXED_BID_INCREMENTS, getPositionGroup, usdMillionsToCents } from '@faa/shared';
 import { createAppServer } from '../src/app.js';
 import { importFootballDatasets } from '../src/db/datasetImporter.js';
 import { AuctionEngine } from '../src/engine/auctionEngine.js';
+import { interleaveByPosition } from '../src/services/playerService.js';
 
 let pg: PGlite;
 let pgServer: PGLiteSocketServer;
@@ -433,15 +434,30 @@ describe('Server-Authoritative Multiplayer Auction Engine', () => {
       );
       expect(overMaxBid.ok).toBe(false);
 
-      // 6b. Every valid bid refreshes the countdown timer back to full duration
+      // 6b. Server rejects arbitrary custom increment (+$1.5M is not in the 5 allowed increments)
+      const curBeforeCustom = await request(baseUrl).get(`/api/rooms/${code}`);
+      const badCustomRes: any = await new Promise((r) =>
+        losingClient.emit(
+          'auction:bid',
+          {
+            playerId: activeLot.player.id,
+            amountCents: curBeforeCustom.body.room.activeLot.currentBidCents + usdMillionsToCents(1.5),
+            idempotencyKey: 'bad-custom-15',
+          },
+          r
+        )
+      );
+      expect(badCustomRes.ok).toBe(false);
+
+      // 6c. Every valid fixed increment bid refreshes the countdown timer back to full duration
       const beforeWait = await request(baseUrl).get(`/api/rooms/${code}`);
       const prevDeadline = beforeWait.body.room.activeLot.deadlineEpochMs;
-      const nextMin = beforeWait.body.room.activeLot.nextMinimumBidCents;
+      const curBid = beforeWait.body.room.activeLot.currentBidCents;
       await new Promise((r) => setTimeout(r, 2100));
       const refreshedRes: any = await new Promise((r) =>
         losingClient.emit(
           'auction:bid',
-          { playerId: activeLot.player.id, amountCents: nextMin, idempotencyKey: 'refresh-check' },
+          { playerId: activeLot.player.id, amountCents: curBid + FIXED_BID_INCREMENTS[2].amountCents, idempotencyKey: 'refresh-check' },
           r
         )
       );
@@ -486,5 +502,29 @@ describe('Server-Authoritative Multiplayer Auction Engine', () => {
     expect(badReport.skippedMalformed).toBe(2);
     expect(badReport.errors.some((e) => e.includes('Missing FUT 19'))).toBe(true);
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('interleaves players by position (GK/DEF/MID/FWD), avoids consecutive same positions, and skips empty groups', () => {
+    const sample = [
+      ...Array.from({ length: 4 }, (_, i) => ({ id: `gk-${i}`, primaryPosition: 'GK' })),
+      ...Array.from({ length: 12 }, (_, i) => ({ id: `def-${i}`, primaryPosition: ['CB', 'LB', 'RB'][i % 3] })),
+      ...Array.from({ length: 12 }, (_, i) => ({ id: `mid-${i}`, primaryPosition: ['CDM', 'CM', 'CAM'][i % 3] })),
+      ...Array.from({ length: 10 }, (_, i) => ({ id: `fwd-${i}`, primaryPosition: ['LW', 'RW', 'ST'][i % 3] })),
+    ];
+
+    const shuffled = interleaveByPosition(sample);
+    expect(shuffled).toHaveLength(sample.length);
+
+    // Zero consecutive players from the same main position group
+    for (let i = 1; i < shuffled.length; i++) {
+      const prevGrp = getPositionGroup(shuffled[i - 1].primaryPosition!);
+      const curGrp = getPositionGroup(shuffled[i].primaryPosition!);
+      expect(curGrp).not.toBe(prevGrp);
+    }
+
+    // Skip empty categories cleanly (only DEF + FWD)
+    const twoGroups = sample.filter((p) => p.primaryPosition === 'CB' || p.primaryPosition === 'ST');
+    const interleavedTwo = interleaveByPosition(twoGroups);
+    expect(interleavedTwo).toHaveLength(twoGroups.length);
   });
 });

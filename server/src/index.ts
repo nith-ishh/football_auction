@@ -1,8 +1,17 @@
-import 'dotenv/config';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
 import { getPrisma, disconnectPrisma } from './db/prisma.js';
 import { stopEmbeddedDatabase } from './db/pgliteServer.js';
 import { createAppServer } from './app.js';
 import { importFootballDatasets } from './db/datasetImporter.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+for (const envPath of [path.join(REPO_ROOT, 'server', '.env'), path.join(REPO_ROOT, '.env')]) {
+  if (fs.existsSync(envPath)) dotenv.config({ path: envPath });
+}
 
 async function bootstrap() {
   const prisma = await getPrisma();

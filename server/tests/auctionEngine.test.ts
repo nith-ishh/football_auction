@@ -433,6 +433,22 @@ describe('Server-Authoritative Multiplayer Auction Engine', () => {
       );
       expect(overMaxBid.ok).toBe(false);
 
+      // 6b. Every valid bid refreshes the countdown timer back to full duration
+      const beforeWait = await request(baseUrl).get(`/api/rooms/${code}`);
+      const prevDeadline = beforeWait.body.room.activeLot.deadlineEpochMs;
+      const nextMin = beforeWait.body.room.activeLot.nextMinimumBidCents;
+      await new Promise((r) => setTimeout(r, 2100));
+      const refreshedRes: any = await new Promise((r) =>
+        losingClient.emit(
+          'auction:bid',
+          { playerId: activeLot.player.id, amountCents: nextMin, idempotencyKey: 'refresh-check' },
+          r
+        )
+      );
+      expect(refreshedRes.ok).toBe(true);
+      const afterRefresh = await request(baseUrl).get(`/api/rooms/${code}`);
+      expect(afterRefresh.body.room.activeLot.deadlineEpochMs).toBeGreaterThanOrEqual(prevDeadline + 1500);
+
       // 7. Wait for lot finalization (SOLD) & verify duplicate prevention
       const soldEvent: any = await new Promise((resolve) => {
         c1.socket.once('auction:sold', resolve);

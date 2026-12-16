@@ -15,8 +15,10 @@ export default defineConfig({
     url: 'http://127.0.0.1:4173/api/health',
     env: {
       PORT: '4173',
+      FORCE_PGLITE: 'true',
       PGLITE_PORT: '54349',
       PGLITE_DATA_DIR: 'server/data/pgdata-e2e',
+      SKIP_ROOM_RECOVERY: 'true',
       NODE_ENV: 'production',
     },
     reuseExistingServer: false,

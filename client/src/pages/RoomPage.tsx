@@ -90,9 +90,12 @@ export function RoomPage() {
   const [unsoldPlayers, setUnsoldPlayers] = useState<PlayerDTO[]>([]);
   const [hostTimerInput, setHostTimerInput] = useState(15);
   const [confirmEnd, setConfirmEnd] = useState(false);
+  const [biddingPending, setBiddingPending] = useState(false);
 
   const socketRef = useRef<Socket | null>(null);
   const lastTickSecRef = useRef<number | null>(null);
+  const isMutedRef = useRef(isMuted);
+  isMutedRef.current = isMuted;
 
   // Synchronized countdown ticker (50ms granularity)
   useEffect(() => {
@@ -121,7 +124,11 @@ export function RoomPage() {
         if (active) setLoading(false);
       });
 
-    const socket = io(getSocketBaseUrl(), { transports: ['websocket', 'polling'] });
+    const socket = io(getSocketBaseUrl(), {
+      transports: ['websocket', 'polling'],
+      reconnectionDelay: 400,
+      timeout: 10000,
+    });
     socketRef.current = socket;
 
     const authRoom = () => {
@@ -138,9 +145,11 @@ export function RoomPage() {
           }
         }
       );
+      const t0 = Date.now();
       socket.emit('time:sync', {}, (res: any) => {
         if (res?.serverTimeEpochMs) {
-          setServerOffsetMs(res.serverTimeEpochMs - Date.now());
+          const rtt = Date.now() - t0;
+          setServerOffsetMs(res.serverTimeEpochMs + Math.round(rtt / 2) - Date.now());
         }
       });
     };
@@ -151,13 +160,15 @@ export function RoomPage() {
       if (!active) return;
       setRoom(nextRoom);
       setServerOffsetMs(nextRoom.serverTimeEpochMs - Date.now());
+      setBiddingPending(false);
     });
 
     socket.on('auction:bid_accepted', (payload: { bid: any; room: RoomStateDTO }) => {
       if (!active) return;
       setRoom(payload.room);
       setServerOffsetMs(payload.room.serverTimeEpochMs - Date.now());
-      soundManager.playBid(isMuted);
+      setBiddingPending(false);
+      soundManager.playBid(isMutedRef.current);
     });
 
     socket.on('auction:sold', (payload: { outcome: any; room: RoomStateDTO }) => {
@@ -263,12 +274,23 @@ export function RoomPage() {
   };
 
   const handlePlaceBid = (amountCents: number) => {
-    if (!room?.activeLot) return;
-    emitAction('auction:bid', {
-      playerId: room.activeLot.player.id,
-      amountCents,
-      idempotencyKey: `${myParticipantId}-${room.activeLot.player.id}-${room.activeLot.sequenceNumber}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    });
+    if (!room?.activeLot || biddingPending) return;
+    setActionMsg(null);
+    setBiddingPending(true);
+    socketRef.current?.emit(
+      'auction:bid',
+      {
+        playerId: room.activeLot.player.id,
+        amountCents,
+        idempotencyKey: `${myParticipantId}-${room.activeLot.player.id}-${room.activeLot.sequenceNumber}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      },
+      (ack: any) => {
+        setBiddingPending(false);
+        if (ack && !ack.ok) {
+          setActionMsg(ack.error || 'Bid rejected');
+        }
+      }
+    );
   };
 
   const handleJoinInline = async (e: React.FormEvent) => {
@@ -1179,25 +1201,31 @@ export function RoomPage() {
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                         <button
                           type="button"
-                          disabled={!canBid}
+                          disabled={!canBid || biddingPending}
                           onClick={() => handlePlaceBid(lot.nextMinimumBidCents)}
                           className="col-span-2 flex items-center justify-center gap-2 rounded-xl bg-[#00E676] py-3 font-display text-xl font-extrabold uppercase text-[#080D14] hover:brightness-110 disabled:opacity-40 cursor-pointer"
                         >
                           <Gavel className="h-5 w-5" />
                           <span>
-                            {lot.highestBidderId === me.id ? 'Leading Bid' : 'Bid'}{' '}
-                            <MoneyDisplay
-                              cents={lot.nextMinimumBidCents}
-                              rateOverride={room.exchangeRate.rate}
-                              modeOverride="USD"
-                              inline
-                            />
+                            {biddingPending
+                              ? 'Placing Bid...'
+                              : lot.highestBidderId === me.id
+                                ? 'Leading Bid'
+                                : 'Bid'}{' '}
+                            {!biddingPending && (
+                              <MoneyDisplay
+                                cents={lot.nextMinimumBidCents}
+                                rateOverride={room.exchangeRate.rate}
+                                modeOverride="USD"
+                                inline
+                              />
+                            )}
                           </span>
                         </button>
 
                         <button
                           type="button"
-                          disabled={!canBid || lot.nextMinimumBidCents + incStep > me.maxAllowedBidCents}
+                          disabled={!canBid || biddingPending || lot.nextMinimumBidCents + incStep > me.maxAllowedBidCents}
                           onClick={() => handlePlaceBid(lot.nextMinimumBidCents + incStep)}
                           className="rounded-xl border border-[#00E676]/40 bg-[#00E676]/10 py-2.5 font-display text-sm font-bold uppercase text-[#00E676] disabled:opacity-35 cursor-pointer"
                         >
@@ -1206,7 +1234,7 @@ export function RoomPage() {
 
                         <button
                           type="button"
-                          disabled={!canBid || lot.nextMinimumBidCents + incStep * 3 > me.maxAllowedBidCents}
+                          disabled={!canBid || biddingPending || lot.nextMinimumBidCents + incStep * 3 > me.maxAllowedBidCents}
                           onClick={() => handlePlaceBid(lot.nextMinimumBidCents + incStep * 3)}
                           className="rounded-xl border border-[#FFD700]/40 bg-[#FFD700]/10 py-2.5 font-display text-sm font-bold uppercase text-[#FFD700] disabled:opacity-35 cursor-pointer"
                         >
@@ -1568,11 +1596,11 @@ export function RoomPage() {
               </button>
               <button
                 type="button"
-                disabled={!canBid}
+                disabled={!canBid || biddingPending}
                 onClick={() => handlePlaceBid(lot.nextMinimumBidCents)}
                 className="rounded-lg bg-[#00E676] px-5 py-2.5 font-display text-base font-extrabold uppercase text-[#080D14] disabled:opacity-40"
               >
-                {lot.highestBidderId === me.id ? 'Leading' : 'Place Bid'}
+                {biddingPending ? 'Bidding...' : lot.highestBidderId === me.id ? 'Leading' : 'Place Bid'}
               </button>
             </div>
           </div>

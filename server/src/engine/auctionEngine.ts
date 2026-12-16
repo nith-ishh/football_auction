@@ -126,6 +126,7 @@ export class AuctionEngine {
   private revealTimers = new Map<string, NodeJS.Timeout>();
   private aiTimers = new Map<string, NodeJS.Timeout>();
   private hostGraceTimers = new Map<string, NodeJS.Timeout>();
+  private roomCache = new Map<string, RoomStateDTO>();
   private io: SocketIOServer | null = null;
   private isShuttingDown = false;
 
@@ -757,39 +758,62 @@ export class AuctionEngine {
     return this.withRoomLock(input.roomId, async () => {
       const now = Date.now();
       const result = await this.prisma.$transaction(async (tx) => {
-        const room = await tx.auctionRoom.findUniqueOrThrow({
-          where: { id: input.roomId },
-          include: {
-            participants: {
-              where: { isRemoved: false },
-              include: {
-                acquisitions: {
-                  include: { player: true },
+        const [room, participant, existingIdemp] = await Promise.all([
+          tx.auctionRoom.findUniqueOrThrow({
+            where: { id: input.roomId },
+            select: {
+              id: true,
+              state: true,
+              configJson: true,
+              activeRoundType: true,
+              activePlayerId: true,
+              currentBidCents: true,
+              highestBidderId: true,
+              deadlineEpochMs: true,
+              extensionsUsed: true,
+              sequenceNumber: true,
+            },
+          }),
+          tx.roomParticipant.findFirst({
+            where: { id: input.participantId, roomId: input.roomId, isRemoved: false },
+            select: {
+              id: true,
+              displayName: true,
+              clubJson: true,
+              remainingBudgetCents: true,
+              hasTemporaryPass: true,
+              hasPermanentPass: true,
+              isRemoved: true,
+              acquisitions: {
+                select: {
+                  player: { select: { positionGroup: true } },
                 },
               },
             },
-          },
-        });
+          }),
+          tx.bid.findUnique({
+            where: {
+              roomId_idempotencyKey: {
+                roomId: input.roomId,
+                idempotencyKey: input.idempotencyKey,
+              },
+            },
+            select: { id: true },
+          }),
+        ]);
 
         const config = JSON.parse(room.configJson) as RoomConfigDTO;
-        const participant = room.participants.find((p) => p.id === input.participantId);
 
         // Check timer expiration authoritatively on server
         if (room.state === 'BIDDING_OPEN' && room.deadlineEpochMs && now > Number(room.deadlineEpochMs)) {
           throw new Error('Bid arrived after the authoritative server deadline.');
         }
 
-        const existingIdemp = await tx.bid.findUnique({
-          where: {
-            roomId_idempotencyKey: {
-              roomId: room.id,
-              idempotencyKey: input.idempotencyKey,
-            },
-          },
-        });
-
         const activePlayer = room.activePlayerId
-          ? await tx.player.findUnique({ where: { id: room.activePlayerId } })
+          ? await tx.player.findUnique({
+              where: { id: room.activePlayerId },
+              select: { id: true, canonicalKey: true, positionGroup: true, basePriceCents: true },
+            })
           : null;
 
         const alreadySold = activePlayer
@@ -801,6 +825,7 @@ export class AuctionEngine {
                       roomId: room.id,
                       OR: [{ playerId: activePlayer.id }, { canonicalKey: activePlayer.canonicalKey }],
                     },
+                select: { id: true },
               })
             )
           : false;
@@ -849,46 +874,51 @@ export class AuctionEngine {
         }
 
         const nextSeq = room.sequenceNumber + 1;
-        const createdBid = await tx.bid.create({
-          data: {
-            roomId: room.id,
-            participantId: participant!.id,
-            playerId: activePlayer!.id,
-            amountCents: BigInt(input.amountCents),
-            sequenceNumber: nextSeq,
-            idempotencyKey: input.idempotencyKey,
-          },
-        });
-
-        // Anti-sniping extension check
-        let newDeadline = Number(room.deadlineEpochMs ?? now + config.timerSeconds * 1000);
-        let newExtensions = room.extensionsUsed;
+        const writeNow = Date.now();
+        const refreshDurationSec =
+          room.activeRoundType === 'ACCELERATED'
+            ? config.acceleratedTimerSeconds || 10
+            : config.timerSeconds || 15;
+        const oldDeadline = Number(room.deadlineEpochMs ?? writeNow + refreshDurationSec * 1000);
         const antiMs = (config.antiSnipingSeconds || 5) * 1000;
-        const remainingMs = newDeadline - now;
-        const canExtend = config.maxExtensions === null || newExtensions < config.maxExtensions;
+        const remainingMs = oldDeadline - writeNow;
+        // Refresh the countdown timer on every valid bid
+        const newDeadline = writeNow + refreshDurationSec * 1000;
+        const newExtensions = room.extensionsUsed + (remainingMs <= antiMs ? 1 : 0);
 
-        if (remainingMs <= antiMs && canExtend) {
-          newDeadline = Math.max(newDeadline, now + antiMs);
-          newExtensions += 1;
-        }
-
-        await tx.auctionRoom.update({
-          where: { id: room.id },
-          data: {
-            currentBidCents: BigInt(input.amountCents),
-            highestBidderId: participant!.id,
-            sequenceNumber: nextSeq,
-            deadlineEpochMs: BigInt(newDeadline),
-            extensionsUsed: newExtensions,
-          },
-        });
+        const writes: Array<Promise<unknown>> = [
+          tx.bid.create({
+            data: {
+              roomId: room.id,
+              participantId: participant!.id,
+              playerId: activePlayer!.id,
+              amountCents: BigInt(input.amountCents),
+              sequenceNumber: nextSeq,
+              idempotencyKey: input.idempotencyKey,
+            },
+          }),
+          tx.auctionRoom.update({
+            where: { id: room.id },
+            data: {
+              currentBidCents: BigInt(input.amountCents),
+              highestBidderId: participant!.id,
+              sequenceNumber: nextSeq,
+              deadlineEpochMs: BigInt(newDeadline),
+              extensionsUsed: newExtensions,
+            },
+          }),
+        ];
 
         if (participant!.hasTemporaryPass) {
-          await tx.roomParticipant.update({
-            where: { id: participant!.id },
-            data: { hasTemporaryPass: false },
-          });
+          writes.push(
+            tx.roomParticipant.update({
+              where: { id: participant!.id },
+              data: { hasTemporaryPass: false },
+            })
+          );
         }
+
+        const [createdBid] = (await Promise.all(writes)) as [any, ...unknown[]];
 
         const club: ClubPreset = JSON.parse(participant!.clubJson);
         const bidDto: BidDTO = {
@@ -904,13 +934,60 @@ export class AuctionEngine {
           createdAt: createdBid.createdAt.toISOString(),
         };
 
-        return { bidDto, newDeadline };
+        const nextMinBidCents = getNextMinimumBidCents({
+          basePriceCents,
+          currentBidCents: input.amountCents,
+          hasHighestBidder: true,
+          incrementMode: config.incrementMode,
+          fixedIncrementCents: config.fixedIncrementCents,
+          roundType: room.activeRoundType as 'MAIN' | 'ACCELERATED',
+        });
+
+        return {
+          bidDto,
+          newDeadline,
+          newExtensions,
+          nextSeq,
+          nextMinBidCents,
+          club,
+          participantName: participant!.displayName,
+          participantId: participant!.id,
+        };
       }, { maxWait: 10000, timeout: 15000 });
 
       this.scheduleLotTimer(input.roomId, result.newDeadline - Date.now());
       this.scheduleAITurn(input.roomId);
 
-      const roomState = await this.getRoomStateById(input.roomId);
+      // Patch cached RoomStateDTO in memory for sub-millisecond broadcast (avoiding 6 extra DB queries)
+      let roomState: RoomStateDTO;
+      const cached = this.roomCache.get(input.roomId);
+      if (cached && cached.activeLot && cached.activeLot.player.id === input.playerId) {
+        roomState = {
+          ...cached,
+          serverTimeEpochMs: Date.now(),
+          participants: cached.participants.map((p) =>
+            p.id === result.participantId ? { ...p, hasTemporaryPass: false } : p
+          ),
+          activeLot: {
+            ...cached.activeLot,
+            currentBidCents: input.amountCents,
+            highestBidderId: result.participantId,
+            highestBidderName: result.participantName,
+            highestBidderClub: result.club.name,
+            highestBidderClubCode: result.club.shortCode,
+            highestBidderColor: result.club.primaryColor,
+            nextMinimumBidCents: result.nextMinBidCents,
+            deadlineEpochMs: result.newDeadline,
+            extensionsUsed: result.newExtensions,
+            sequenceNumber: result.nextSeq,
+            recentBids: [result.bidDto, ...cached.activeLot.recentBids].slice(0, 12),
+          },
+        };
+        this.roomCache.set(input.roomId, roomState);
+      } else {
+        roomState = await this.getRoomStateById(input.roomId);
+      }
+
       if (this.io) {
         this.io.to(input.roomId).emit('auction:bid_accepted', {
           bid: result.bidDto,
@@ -1586,16 +1663,26 @@ export class AuctionEngine {
       },
     });
 
-    if (this.io) {
-      this.io.to(roomId).emit('room:chat_message', {
-        id: created.id,
-        participantId: created.participantId,
-        senderName: created.senderName,
-        clubShortCode: created.clubShortCode,
-        message: created.message,
-        isSystem: created.isSystem,
-        createdAt: created.createdAt.toISOString(),
+    const msgDto = {
+      id: created.id,
+      participantId: created.participantId,
+      senderName: created.senderName,
+      clubShortCode: created.clubShortCode,
+      message: created.message,
+      isSystem: created.isSystem,
+      createdAt: created.createdAt.toISOString(),
+    };
+
+    const cached = this.roomCache.get(roomId);
+    if (cached) {
+      this.roomCache.set(roomId, {
+        ...cached,
+        chat: [...cached.chat, msgDto].slice(-50),
       });
+    }
+
+    if (this.io) {
+      this.io.to(roomId).emit('room:chat_message', msgDto);
     }
   }
 
@@ -1811,7 +1898,7 @@ export class AuctionEngine {
           )
         : null;
 
-    return {
+    const dto: RoomStateDTO = {
       id: room.id,
       code: room.code,
       state: room.state as AuctionState,
@@ -1852,5 +1939,7 @@ export class AuctionEngine {
       })),
       finalStandings,
     };
+    this.roomCache.set(roomId, dto);
+    return dto;
   }
 }

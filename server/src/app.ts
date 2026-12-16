@@ -495,7 +495,7 @@ export function createAppServer(prisma: PrismaClient, corsOrigin = '*'): ServerC
             amountCents: Math.round(Number(payload.amountCents)),
             idempotencyKey: payload.idempotencyKey,
           });
-          ack?.({ ok: true, bid: res.bid, room: res.room });
+          ack?.({ ok: true, bid: res.bid });
         } catch (err) {
           ack?.({ ok: false, error: (err as Error).message });
         }

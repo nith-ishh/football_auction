@@ -29,7 +29,9 @@ async function bootstrap() {
   const { httpServer, engine } = createAppServer(prisma, corsOrigin);
 
   // Recover any active auctions after server restart
-  await engine.recoverActiveRooms();
+  if (process.env.SKIP_ROOM_RECOVERY !== 'true') {
+    await engine.recoverActiveRooms();
+  }
 
   httpServer.listen(port, '0.0.0.0', () => {
     console.log(`Football Auction Arena server listening on http://localhost:${port}`);

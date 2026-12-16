@@ -28,7 +28,12 @@ export async function ensureDatabaseReady(options: EnsureDatabaseOptions = {}): 
   }
 
   const existingUrl = process.env.DATABASE_URL?.trim();
-  if (existingUrl && (existingUrl.startsWith('postgres://') || existingUrl.startsWith('postgresql://')) && !existingUrl.includes('pglite-pending')) {
+  if (
+    process.env.FORCE_PGLITE !== 'true' &&
+    existingUrl &&
+    (existingUrl.startsWith('postgres://') || existingUrl.startsWith('postgresql://')) &&
+    !existingUrl.includes('pglite-pending')
+  ) {
     resolvedDatabaseUrl = existingUrl;
     return resolvedDatabaseUrl;
   }

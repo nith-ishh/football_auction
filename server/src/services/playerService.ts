@@ -272,13 +272,32 @@ export async function buildEligiblePoolAndQueue(
     ];
   }
 
-  const rawCandidates = await prisma.player.findMany({
+  type CandidateRow = {
+    id: string;
+    canonicalKey: string;
+    name: string;
+    ovr: number;
+    positionGroup: string;
+    versionType: string;
+    auctionBucket: string;
+  };
+
+  const rawCandidates: CandidateRow[] = await prisma.player.findMany({
     where,
+    select: {
+      id: true,
+      canonicalKey: true,
+      name: true,
+      ovr: true,
+      positionGroup: true,
+      versionType: true,
+      auctionBucket: true,
+    },
     orderBy: [{ ovr: 'desc' }, { name: 'asc' }],
   });
 
   // Deduplicate by canonicalKey unless fantasy duplicates are allowed
-  let candidates = rawCandidates;
+  let candidates: CandidateRow[] = rawCandidates;
   if (!config.allowDuplicatePlayers) {
     const versionPriority: Record<string, number> =
       config.versionFilter === 'CURRENT'
@@ -287,7 +306,7 @@ export async function buildEligiblePoolAndQueue(
           ? { LEGEND: 3, PRIME: 2, CURRENT: 1 }
           : { LEGEND: 3, PRIME: 2, CURRENT: 1 };
 
-    const bestByCanonical = new Map<string, Player>();
+    const bestByCanonical = new Map<string, CandidateRow>();
     for (const p of rawCandidates) {
       const existing = bestByCanonical.get(p.canonicalKey);
       if (!existing) {
@@ -314,7 +333,7 @@ export async function buildEligiblePoolAndQueue(
   const rng = seededRandom(randomSeed);
 
   // Ensure positional diversity in selected pool (at least ~12% GK, ~32% DEF, ~32% MID, ~24% FWD)
-  const byGroup: Record<PositionGroup, Player[]> = {
+  const byGroup: Record<PositionGroup, CandidateRow[]> = {
     GK: [],
     DEF: [],
     MID: [],
@@ -325,7 +344,7 @@ export async function buildEligiblePoolAndQueue(
     byGroup[grp].push(c);
   }
 
-  const selected: Player[] = [];
+  const selected: CandidateRow[] = [];
   const selectedIdSet = new Set<string>();
 
   if (config.queueOrder === 'HOST_SELECTED' && hostSelectedIds && hostSelectedIds.length > 0) {
@@ -371,7 +390,7 @@ export async function buildEligiblePoolAndQueue(
   }
 
   // Apply requested queue ordering
-  let ordered: Player[] = selected;
+  let ordered: CandidateRow[] = selected;
   if (config.queueOrder === 'RATING_DESC') {
     ordered = [...selected].sort((a, b) => b.ovr - a.ovr || a.name.localeCompare(b.name));
   } else if (config.queueOrder === 'RANDOM') {
@@ -386,7 +405,7 @@ export async function buildEligiblePoolAndQueue(
     const marqueeIds = new Set(marquee.map((m) => m.id));
     const rest = selected.filter((p) => !marqueeIds.has(p.id));
     const bucketOrder = ['LEGEND', 'MARQUEE', 'GK', 'ST', 'WINGER', 'AM', 'CM', 'DM', 'CB', 'FB', 'YOUNG_TALENT'];
-    const grouped: Player[] = [];
+    const grouped: CandidateRow[] = [];
     for (const b of bucketOrder) {
       grouped.push(...shuffleWithRng(rest.filter((p) => p.auctionBucket === b), rng));
     }

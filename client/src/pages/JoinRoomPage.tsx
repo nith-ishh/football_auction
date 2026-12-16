@@ -37,6 +37,7 @@ export function JoinRoomPage() {
   const [customSecondary, setCustomSecondary] = useState('#111827');
 
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
+  const [takenClubIds, setTakenClubIds] = useState<string[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(true);
   const [joining, setJoining] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,6 +53,24 @@ export function JoinRoomPage() {
   useEffect(() => {
     loadRooms();
   }, []);
+
+  useEffect(() => {
+    const clean = roomCode.trim().toUpperCase();
+    if (clean.length < 4) {
+      setTakenClubIds([]);
+      return;
+    }
+    apiFetch<{ room: { participants: Array<{ club: { id: string } }> } }>(`/api/rooms/${clean}`)
+      .then((res) => {
+        const taken = res.room.participants.map((p) => p.club.id);
+        setTakenClubIds(taken);
+        if (taken.includes(selectedClub.id)) {
+          const firstAvail = CLUB_PRESETS.find((c) => !taken.includes(c.id));
+          if (firstAvail) setSelectedClub(firstAvail);
+        }
+      })
+      .catch(() => setTakenClubIds([]));
+  }, [roomCode]);
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -206,21 +225,27 @@ export function JoinRoomPage() {
               </div>
             ) : (
               <div className="grid grid-cols-4 sm:grid-cols-5 gap-2 max-h-56 overflow-y-auto pr-1">
-                {CLUB_PRESETS.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => setSelectedClub(c)}
-                    className={`flex flex-col items-center gap-1 rounded-lg border p-2 text-[11px] cursor-pointer ${
-                      selectedClub.id === c.id
-                        ? 'border-[#00E676] bg-[#00E676]/15 text-[#F8FAFC]'
-                        : 'border-white/10 bg-[#17212D] text-[#94A3B8]'
-                    }`}
-                  >
-                    <ClubBadge club={c} size="sm" />
-                    <span className="font-semibold truncate w-full text-center">{c.shortCode}</span>
-                  </button>
-                ))}
+                {CLUB_PRESETS.map((c) => {
+                  const taken = takenClubIds.includes(c.id);
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      disabled={taken}
+                      onClick={() => setSelectedClub(c)}
+                      className={`flex flex-col items-center gap-1 rounded-lg border p-2 text-[11px] ${
+                        selectedClub.id === c.id
+                          ? 'border-[#00E676] bg-[#00E676]/15 text-[#F8FAFC] cursor-pointer'
+                          : taken
+                            ? 'border-white/5 bg-[#080D14] opacity-30 cursor-not-allowed text-[#94A3B8]'
+                            : 'border-white/10 bg-[#17212D] text-[#94A3B8] cursor-pointer'
+                      }`}
+                    >
+                      <ClubBadge club={c} size="sm" />
+                      <span className="font-semibold truncate w-full text-center">{c.shortCode}</span>
+                    </button>
+                  );
+                })}
               </div>
             )}
 

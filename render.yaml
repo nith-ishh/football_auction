@@ -3,14 +3,14 @@ services:
     name: football-auction-arena-api
     runtime: node
     plan: free
-    buildCommand: npm ci && npm --workspace=shared run build && npm --workspace=server run db:generate && npm --workspace=server run build
+    buildCommand: npm ci --include=dev && npm --workspace=shared run build && npm --workspace=server run db:generate && npm --workspace=server run build
     startCommand: npx prisma db push --schema=server/prisma/schema.prisma --skip-generate && node server/dist/index.js
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
-      - key: PORT
-        value: 4000
+      - key: NODE_VERSION
+        value: 22.14.0
       - key: DATABASE_URL
         sync: false
       - key: FRONTEND_URL

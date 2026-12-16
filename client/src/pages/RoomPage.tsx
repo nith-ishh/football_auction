@@ -1251,8 +1251,8 @@ export function RoomPage() {
                         </button>
                       )}
 
-                      {/* Five Predefined Bid Increment Buttons: +$250K, +$500K, +$750K, +$1M, +$2M */}
-                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                      {/* Six Predefined Bid Increment Buttons: +$250K, +$500K, +$750K, +$1M, +$2M, +$5M */}
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
                         {FIXED_BID_INCREMENTS.map((inc) => {
                           const targetCents = currentBaseOrBidCents + inc.amountCents;
                           const affordable =
@@ -1655,13 +1655,13 @@ export function RoomPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-5 gap-1">
+          <div className="grid grid-cols-3 gap-1.5">
             {!lot.highestBidderId ? (
               <button
                 type="button"
                 disabled={!canBid || biddingPending}
                 onClick={() => handlePlaceBid(lot.basePriceCents)}
-                className="col-span-5 rounded-lg bg-[#00E676] py-2 font-display text-sm font-extrabold uppercase text-[#080D14] disabled:opacity-40"
+                className="col-span-3 rounded-lg bg-[#00E676] py-2 font-display text-sm font-extrabold uppercase text-[#080D14] disabled:opacity-40"
               >
                 {biddingPending ? 'Bidding...' : `Place Bid (${(lot.basePriceCents / 100_000_000).toFixed(2).replace(/\.00$/, '')}M)`}
               </button>

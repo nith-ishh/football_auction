@@ -7,6 +7,7 @@ export const FIXED_BID_INCREMENTS = [
   { label: '+$750K', amountCents: usdMillionsToCents(0.75) },
   { label: '+$1M', amountCents: usdMillionsToCents(1) },
   { label: '+$2M', amountCents: usdMillionsToCents(2) },
+  { label: '+$5M', amountCents: usdMillionsToCents(5) },
 ] as const;
 
 export const ALLOWED_BID_INCREMENT_CENTS: number[] = FIXED_BID_INCREMENTS.map(
@@ -290,7 +291,7 @@ export function validateBidRequest(input: BidValidationInput): BidValidationResu
       return {
         valid: false,
         code: 'INVALID_BID_INCREMENT',
-        reason: 'Arbitrary custom bids are disabled. Choose one of the 5 allowed increments (+$250K, +$500K, +$750K, +$1M, +$2M).',
+        reason: 'Arbitrary custom bids are disabled. Choose one of the 6 allowed increments (+$250K, +$500K, +$750K, +$1M, +$2M, +$5M).',
         maxAllowedBidCents: budgetInfo.maxAllowedBidCents,
       };
     }

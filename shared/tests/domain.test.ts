@@ -55,13 +55,14 @@ function makePlayer(overrides: Partial<PlayerDTO> & { id: string; name: string; 
 }
 
 describe('Bidding & Smart Budget Protection', () => {
-  it('computes fixed increment minimum and validates all 5 predefined increments while rejecting arbitrary custom bids', () => {
+  it('computes fixed increment minimum and validates all 6 predefined increments while rejecting arbitrary custom bids', () => {
     expect(FIXED_BID_INCREMENTS.map((i) => i.label)).toEqual([
       '+$250K',
       '+$500K',
       '+$750K',
       '+$1M',
       '+$2M',
+      '+$5M',
     ]);
     expect(getDynamicIncrementCents(usdMillionsToCents(5))).toBe(usdMillionsToCents(0.25));
 

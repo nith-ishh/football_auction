@@ -1,6 +1,8 @@
 import { Player, Prisma, PrismaClient } from '@prisma/client';
 import {
+  AttributeStatus,
   CardTier,
+  OutfieldSubAttributes,
   PlayerDTO,
   PlayerPriceCategory,
   PlayerVersionType,
@@ -9,6 +11,16 @@ import {
   classifyPlayerPriceCategory,
   getPositionGroup,
 } from '@faa/shared';
+
+function safeParseSubAttributes(jsonStr: string | undefined): OutfieldSubAttributes | null {
+  if (!jsonStr || jsonStr === '{}') return null;
+  try {
+    const parsed = JSON.parse(jsonStr);
+    return parsed && typeof parsed.finishing === 'number' ? (parsed as OutfieldSubAttributes) : null;
+  } catch {
+    return null;
+  }
+}
 
 function safeParseArray(jsonStr: string): string[] {
   try {
@@ -65,6 +77,9 @@ export function toPlayerDTO(row: Player): PlayerDTO {
       gkReflexes: row.gkReflexes,
       gkSpeed: row.gkSpeed,
     },
+    subAttributes: safeParseSubAttributes((row as any).subAttributesJson),
+    attributeStatus: ((row as any).attributeStatus as AttributeStatus) || 'VERIFIED',
+    attributeMethodology: (row as any).attributeMethodology || row.ratingSource,
     playStyles: safeParseArray(row.playStyles),
     weakFoot: row.weakFoot,
     skillMoves: row.skillMoves,

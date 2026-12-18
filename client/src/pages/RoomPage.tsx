@@ -42,6 +42,7 @@ import { PlayerAvatar } from '../components/PlayerAvatar';
 import { AuctionCountdownTimer, CompactCountdownText } from '../components/AuctionCountdownTimer';
 import { SquadAndFormationPanel } from '../components/SquadAndFormationPanel';
 import { FinalResultsDashboard } from '../components/FinalResultsDashboard';
+import { PlayerStatsModal } from '../components/PlayerStatsModal';
 import { soundManager } from '../utils/sound';
 import { preloadImages } from '../utils/preload';
 
@@ -80,6 +81,7 @@ export function RoomPage() {
   // Live chat & Squad Inspector state
   const [chatInput, setChatInput] = useState('');
   const [inspectedClubId, setInspectedClubId] = useState<string | null>(null);
+  const [statsModalPlayer, setStatsModalPlayer] = useState<PlayerDTO | null>(null);
 
   // Sale overlay state
   const [saleBanner, setSaleBanner] = useState<{
@@ -1232,7 +1234,12 @@ export function RoomPage() {
                   {/* Player Card + Scouting Metadata */}
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
                     <div className="sm:col-span-6 flex justify-center">
-                      <PlayerCard player={lot.player} size="hero" priority />
+                      <PlayerCard
+                        player={lot.player}
+                        size="hero"
+                        priority
+                        onInspectStats={() => setStatsModalPlayer(lot.player)}
+                      />
                     </div>
                     <div className="sm:col-span-6 space-y-2.5 text-xs">
                       <div className="rounded-xl border border-white/10 bg-[#17212D] p-3 space-y-1.5">
@@ -1285,20 +1292,29 @@ export function RoomPage() {
                         )}
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => toggleGlobalShortlist(lot.player.id)}
-                        className={`w-full flex items-center justify-center gap-1.5 rounded-lg border py-1.5 text-xs font-semibold cursor-pointer ${
-                          globalShortlistIds.includes(lot.player.id)
-                            ? 'border-[#FFD700] bg-[#FFD700]/15 text-[#FFD700]'
-                            : 'border-white/10 bg-[#17212D] text-[#94A3B8]'
-                        }`}
-                      >
-                        <Star className="h-3.5 w-3.5" />
-                        {globalShortlistIds.includes(lot.player.id)
-                          ? 'In Your Shortlist'
-                          : 'Add to Shortlist'}
-                      </button>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setStatsModalPlayer(lot.player)}
+                          className="flex items-center justify-center gap-1.5 rounded-lg border border-[#00E676]/40 bg-[#00E676]/10 py-1.5 text-xs font-semibold text-[#00E676] hover:bg-[#00E676]/20 transition cursor-pointer"
+                        >
+                          Full Stats (29)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleGlobalShortlist(lot.player.id)}
+                          className={`flex items-center justify-center gap-1.5 rounded-lg border py-1.5 text-xs font-semibold cursor-pointer ${
+                            globalShortlistIds.includes(lot.player.id)
+                              ? 'border-[#FFD700] bg-[#FFD700]/15 text-[#FFD700]'
+                              : 'border-white/10 bg-[#17212D] text-[#94A3B8]'
+                          }`}
+                        >
+                          <Star className="h-3.5 w-3.5" />
+                          {globalShortlistIds.includes(lot.player.id)
+                            ? 'Shortlisted'
+                            : 'Shortlist'}
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -1808,6 +1824,13 @@ export function RoomPage() {
           onClose={() => setInspectedClubId(null)}
         />
       )}
+
+      {/* Non-Blocking Full Player Stats Modal */}
+      <PlayerStatsModal
+        player={statsModalPlayer}
+        onClose={() => setStatsModalPlayer(null)}
+        fxRate={room.exchangeRate.rate}
+      />
     </div>
   );
 }

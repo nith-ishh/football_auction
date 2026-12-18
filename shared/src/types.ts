@@ -57,6 +57,46 @@ export type FormationName =
   | '4-2-2-2'
   | '4-5-1';
 
+export interface OutfieldSubAttributes {
+  // Pace
+  acceleration: number;
+  sprintSpeed: number;
+  // Shooting
+  finishing: number;
+  shotPower: number;
+  longShots: number;
+  attPositioning: number;
+  volleys: number;
+  penalties: number;
+  // Passing
+  vision: number;
+  shortPassing: number;
+  longPassing: number;
+  crossing: number;
+  curve: number;
+  fkAccuracy: number;
+  // Dribbling
+  agility: number;
+  balance: number;
+  reactions: number;
+  ballControl: number;
+  dribblingStat: number;
+  composure: number;
+  // Defending
+  interceptions: number;
+  defAwareness: number;
+  standingTackle: number;
+  slidingTackle: number;
+  headingAccuracy: number;
+  // Physicality
+  strength: number;
+  stamina: number;
+  aggression: number;
+  jumping: number;
+}
+
+export type AttributeStatus = 'VERIFIED' | 'ESTIMATED';
+
 export interface PlayerAttributes {
   pac: number;
   sho: number;
@@ -104,6 +144,9 @@ export interface PlayerDTO {
   basePriceCents: number; // integer USD cents
   marketValueCents: number;
   attributes: PlayerAttributes;
+  subAttributes?: OutfieldSubAttributes | null;
+  attributeStatus?: AttributeStatus;
+  attributeMethodology?: string;
   playStyles: string[];
   weakFoot: number | null;
   skillMoves: number | null;

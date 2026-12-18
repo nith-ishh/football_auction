@@ -24,6 +24,8 @@ import {
 import { MoneyDisplay } from './MoneyDisplay';
 import { ClubBadge } from './ClubBadge';
 import { PlayerAvatar } from './PlayerAvatar';
+import { PlayerStatsModal } from './PlayerStatsModal';
+import { PlayerDTO } from '@faa/shared';
 
 interface SquadAndFormationPanelProps {
   participant: RoomParticipantDTO;
@@ -43,6 +45,7 @@ export function SquadAndFormationPanel({
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
   const [captainId, setCaptainId] = useState<string | null>(null);
   const [freeKickTakerId, setFreeKickTakerId] = useState<string | null>(null);
+  const [statsPlayer, setStatsPlayer] = useState<PlayerDTO | null>(null);
   const [penaltyTakerId, setPenaltyTakerId] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
 
@@ -649,7 +652,12 @@ export function SquadAndFormationPanel({
                   </tr>
                 ) : (
                   filteredSquad.map((s) => (
-                    <tr key={s.acquisitionId}>
+                    <tr
+                      key={s.acquisitionId}
+                      onClick={() => setStatsPlayer(s.player)}
+                      title="Inspect full player statistics"
+                      className="hover:bg-white/5 cursor-pointer transition"
+                    >
                       <td className="px-3 py-2 font-display text-base font-extrabold text-[#FFD700] tabular-nums">
                         {s.player.ovr}
                       </td>
@@ -672,6 +680,8 @@ export function SquadAndFormationPanel({
           </div>
         </div>
       )}
+
+      <PlayerStatsModal player={statsPlayer} onClose={() => setStatsPlayer(null)} />
     </div>
   );
 }

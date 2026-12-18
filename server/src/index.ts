@@ -7,6 +7,7 @@ import { stopEmbeddedDatabase } from './db/pgliteServer.js';
 import { createAppServer } from './app.js';
 import { importFootballDatasets } from './db/datasetImporter.js';
 import { syncMediaAndPricingIfNeeded } from './db/applyMediaAndPricing.js';
+import { syncAttributesIfNeeded } from './db/applyAttributeRebalance.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -25,6 +26,7 @@ async function bootstrap() {
     console.log(`Imported ${report.totalImported} players.`);
   } else {
     await syncMediaAndPricingIfNeeded(prisma);
+    await syncAttributesIfNeeded(prisma);
   }
 
   const port = Number(process.env.PORT || 4000);

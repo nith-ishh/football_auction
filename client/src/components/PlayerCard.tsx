@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
+import { BarChart3 } from 'lucide-react';
 import { CardTier, PlayerDTO } from '@faa/shared';
 import { useApp } from '../context/AppContext';
 import { PlayerAvatar } from './PlayerAvatar';
@@ -11,6 +12,7 @@ interface PlayerCardProps {
   interactive?: boolean;
   priority?: boolean;
   onClick?: () => void;
+  onInspectStats?: () => void;
 }
 
 const TIER_STYLES: Record<
@@ -104,6 +106,7 @@ export const PlayerCard = React.memo(function PlayerCard({
   interactive = true,
   priority = false,
   onClick,
+  onInspectStats,
 }: PlayerCardProps) {
   const { reducedMotion } = useApp();
   const [tilt, setTilt] = useState({ x: 0, y: 0 });
@@ -185,9 +188,25 @@ export const PlayerCard = React.memo(function PlayerCard({
         <span className={`px-2 py-0.5 rounded text-[10px] font-bold tracking-wider uppercase ${theme.badgeBg}`}>
           {theme.label}
         </span>
-        <span className={`text-[10px] font-semibold tracking-wide ${theme.muted}`}>
-          {player.seasonLabel}
-        </span>
+        <div className="flex items-center gap-1 min-w-0">
+          <span className={`text-[10px] font-semibold tracking-wide truncate ${theme.muted}`}>
+            {player.seasonLabel}
+          </span>
+          {onInspectStats && (
+            <button
+              type="button"
+              title="Inspect full attributes"
+              aria-label={`Inspect detailed stats for ${player.name}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onInspectStats();
+              }}
+              className="p-0.5 rounded bg-black/20 hover:bg-black/35 border border-current/20 transition cursor-pointer shrink-0"
+            >
+              <BarChart3 className="w-3 h-3" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Main Rating + Stylized Player Crest */}
@@ -238,22 +257,41 @@ export const PlayerCard = React.memo(function PlayerCard({
         </div>
       </div>
 
-      {/* 6 Main Attributes */}
-      <div className="relative z-10 mt-2.5 grid grid-cols-3 gap-x-2 gap-y-1 border-t border-current/15 pt-2 text-xs">
-        {stats.map((st) => (
-          <div key={st.k} className="flex items-center justify-between px-1">
-            <span className={`font-semibold text-[10px] ${theme.muted}`}>{st.k}</span>
-            <span className="font-display font-extrabold text-sm tabular-nums">{st.v}</span>
-          </div>
-        ))}
+      {/* 6 Main Attributes with visual rating bars */}
+      <div className="relative z-10 mt-2.5 grid grid-cols-3 gap-x-2 gap-y-1.5 border-t border-current/15 pt-2 text-xs">
+        {stats.map((st) => {
+          const barColor =
+            st.v >= 88
+              ? 'bg-emerald-500'
+              : st.v >= 78
+              ? 'bg-amber-500'
+              : st.v >= 65
+              ? 'bg-sky-500'
+              : 'bg-current/40';
+          return (
+            <div key={st.k} className="px-1">
+              <div className="flex items-center justify-between">
+                <span className={`font-semibold text-[10px] ${theme.muted}`}>{st.k}</span>
+                <span className="font-display font-extrabold text-sm tabular-nums">{st.v}</span>
+              </div>
+              <div className="mt-0.5 h-1 rounded-full bg-current/15 overflow-hidden">
+                <div
+                  className={`h-full rounded-full ${barColor}`}
+                  style={{ width: `${Math.min(100, Math.max(4, st.v))}%` }}
+                />
+              </div>
+            </div>
+          );
+        })}
       </div>
 
       {/* Footer attribution & secondary positions */}
-      <div className={`relative z-10 mt-2 pt-1.5 border-t border-current/10 flex items-center justify-between text-[9px] ${theme.muted}`}>
-        <span className="truncate max-w-[55%]">{player.ratingSource}</span>
-        <span className="font-semibold">
+      <div className={`relative z-10 mt-2 pt-1.5 border-t border-current/10 flex items-center justify-between gap-1 text-[9px] ${theme.muted}`}>
+        <span className="truncate max-w-[52%]">{player.ratingSource}</span>
+        <span className="font-semibold shrink-0">
+          {player.attributeStatus === 'ESTIMATED' ? 'EST · ' : 'VER · '}
           {player.secondaryPositions.length > 0
-            ? `ALT: ${player.secondaryPositions.slice(0, 2).join('/')}`
+            ? player.secondaryPositions.slice(0, 2).join('/')
             : player.era.split(' ')[0]}
         </span>
       </div>

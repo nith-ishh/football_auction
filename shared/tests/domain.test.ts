@@ -12,6 +12,9 @@ import {
   classifyPlayerPriceCategory,
   usdMillionsToCents,
   validateBidRequest,
+  computeMainAttributesFromSubs,
+  computeWeightedOvrForPosition,
+  synthesizeSubAttributesFromMain,
   PlayerDTO,
   PurchasedPlayerDTO,
   CLUB_PRESETS,
@@ -242,5 +245,71 @@ describe('Best XI Optimizer & Team Scoring', () => {
     expect(evalA.breakdown.totalScore).toBeGreaterThan(evalB.breakdown.totalScore);
     const ranked = rankTeams([evalB, evalA]);
     expect(ranked[0].participantId).toBe('pA');
+  });
+});
+
+describe('Attribute Rebalancing & Weighted OVR Calculation', () => {
+  it('synthesizes all 29 position-accurate sub-attributes within 1-99 bounds and preserves main headline alignment', () => {
+    const subs = synthesizeSubAttributesFromMain({
+      id: 'test-st-1',
+      primaryPosition: 'ST',
+      ovr: 91,
+      pac: 89,
+      sho: 92,
+      pas: 74,
+      dri: 85,
+      def: 38,
+      phy: 84,
+      styleTags: ['COMPLETE_FORWARD', 'AERIAL_THREAT'],
+    });
+    const allVals = Object.values(subs);
+    expect(allVals).toHaveLength(29);
+    for (const v of allVals) {
+      expect(v).toBeGreaterThanOrEqual(1);
+      expect(v).toBeLessThanOrEqual(99);
+    }
+    expect(subs.finishing).toBeGreaterThan(85);
+    expect(subs.defAwareness).toBeLessThan(48);
+
+    const recomputed = computeMainAttributesFromSubs(subs);
+    expect(Math.abs(recomputed.sho - 92)).toBeLessThanOrEqual(2);
+    expect(Math.abs(recomputed.def - 38)).toBeLessThanOrEqual(2);
+  });
+
+  it('computes position-specific weighted OVR rather than naive unweighted mean', () => {
+    const stSubs = synthesizeSubAttributesFromMain({
+      id: 'st-specialist',
+      primaryPosition: 'ST',
+      ovr: 90,
+      pac: 86,
+      sho: 92,
+      pas: 72,
+      dri: 84,
+      def: 34,
+      phy: 82,
+    });
+    const stOvr = computeWeightedOvrForPosition('ST', stSubs, {
+      pac: 86,
+      sho: 92,
+      pas: 72,
+      dri: 84,
+      def: 34,
+      phy: 82,
+    });
+    const naiveAvg = Math.round((86 + 92 + 72 + 84 + 34 + 82) / 6);
+    expect(stOvr).toBeGreaterThan(naiveAvg); // unweighted avg ~75 vs realistic ~88-90 ST OVR
+    expect(stOvr).toBeGreaterThanOrEqual(86);
+
+    const gkOvr = computeWeightedOvrForPosition('GK', null, {
+      pac: 90,
+      sho: 89,
+      pas: 85,
+      dri: 92,
+      def: 48,
+      phy: 90,
+    });
+    const gkNaiveAvg = Math.round((90 + 89 + 85 + 92 + 48 + 90) / 6);
+    expect(gkOvr).toBeGreaterThan(gkNaiveAvg + 4);
+    expect(gkOvr).toBeGreaterThanOrEqual(88); // low GK speed (48) has minimal weight so it must not tank GK OVR
   });
 });

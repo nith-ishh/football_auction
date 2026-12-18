@@ -21,6 +21,8 @@ import { ClubBadge } from './ClubBadge';
 import { MoneyDisplay } from './MoneyDisplay';
 import { PlayerAvatar } from './PlayerAvatar';
 import { CompactCountdownText } from './AuctionCountdownTimer';
+import { PlayerStatsModal } from './PlayerStatsModal';
+import { PlayerDTO } from '@faa/shared';
 
 interface ClubSquadDrawerProps {
   room: RoomStateDTO;
@@ -56,6 +58,7 @@ export function ClubSquadDrawer({
     initialParticipantId || room.participants[0]?.id || ''
   );
   const [viewMode, setViewMode] = useState<'LIST' | 'PITCH'>('LIST');
+  const [statsPlayer, setStatsPlayer] = useState<PlayerDTO | null>(null);
 
   const clubParticipant =
     room.participants.find((p) => p.id === selectedId) ?? room.participants[0];
@@ -394,7 +397,9 @@ export function ClubSquadDrawer({
                         {list.map((s) => (
                           <div
                             key={s.acquisitionId}
-                            className="flex items-center justify-between gap-3 rounded-xl border border-white/5 bg-[#17212D] p-2.5 text-xs"
+                            onClick={() => setStatsPlayer(s.player)}
+                            title="View full player attributes"
+                            className="flex items-center justify-between gap-3 rounded-xl border border-white/5 hover:border-[#00E676]/40 bg-[#17212D] p-2.5 text-xs transition cursor-pointer"
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
                               <PlayerAvatar player={s.player} size="sm" />
@@ -436,6 +441,12 @@ export function ClubSquadDrawer({
           )}
         </div>
       </div>
+
+      <PlayerStatsModal
+        player={statsPlayer}
+        onClose={() => setStatsPlayer(null)}
+        fxRate={room.exchangeRate.rate}
+      />
     </div>
   );
 }

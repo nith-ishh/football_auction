@@ -17,6 +17,7 @@ import { PlayerCard } from '../components/PlayerCard';
 import { MoneyDisplay } from '../components/MoneyDisplay';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 import { ClubCrestInline } from '../components/ClubBadge';
+import { PlayerStatsModal } from '../components/PlayerStatsModal';
 
 export function PlayerDatabasePage() {
   const { globalShortlistIds, toggleGlobalShortlist } = useApp();
@@ -50,6 +51,7 @@ export function PlayerDatabasePage() {
   const [compareList, setCompareList] = useState<PlayerDTO[]>([]);
   const [inspectPlayer, setInspectPlayer] = useState<PlayerDTO | null>(null);
   const [inspectVersions, setInspectVersions] = useState<PlayerDTO[]>([]);
+  const [statsModalPlayer, setStatsModalPlayer] = useState<PlayerDTO | null>(null);
 
   useEffect(() => {
     apiFetch<any>('/api/players/filters')
@@ -548,8 +550,19 @@ export function PlayerDatabasePage() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
-              <div className="md:col-span-5 flex justify-center">
-                <PlayerCard player={inspectPlayer} size="md" />
+              <div className="md:col-span-5 flex flex-col items-center gap-2.5">
+                <PlayerCard
+                  player={inspectPlayer}
+                  size="md"
+                  onInspectStats={() => setStatsModalPlayer(inspectPlayer)}
+                />
+                <button
+                  type="button"
+                  onClick={() => setStatsModalPlayer(inspectPlayer)}
+                  className="w-full rounded-lg border border-[#00E676]/40 bg-[#00E676]/10 py-1.5 text-xs font-bold text-[#00E676] hover:bg-[#00E676]/20 transition cursor-pointer"
+                >
+                  Open Full Attribute Breakdown
+                </button>
               </div>
               <div className="md:col-span-7 space-y-4">
                 <div className="grid grid-cols-2 gap-3 text-xs">
@@ -612,6 +625,11 @@ export function PlayerDatabasePage() {
           </div>
         </div>
       )}
+
+      <PlayerStatsModal
+        player={statsModalPlayer}
+        onClose={() => setStatsModalPlayer(null)}
+      />
     </div>
   );
 }

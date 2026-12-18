@@ -60,6 +60,9 @@ model Player {
   gkPositioning      Int?
   gkReflexes         Int?
   gkSpeed            Int?
+  subAttributesJson  String   @default("{}") // JSON OutfieldSubAttributes (29 stats)
+  attributeStatus    String   @default("VERIFIED") // VERIFIED | ESTIMATED
+  attributeMethodology String @default("EA FC 25 (2024/25) Open Ratings")
   playStyles         String   // JSON string[]
   weakFoot           Int?
   skillMoves         Int?

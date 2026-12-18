@@ -16,6 +16,7 @@ import { apiFetch } from '../lib/api';
 import { useApp } from '../context/AppContext';
 import { PlayerCard } from '../components/PlayerCard';
 import { ClubBadge } from '../components/ClubBadge';
+import { PlayerStatsModal } from '../components/PlayerStatsModal';
 
 export function HomePage() {
   const navigate = useNavigate();
@@ -29,6 +30,7 @@ export function HomePage() {
   const [soloDiff, setSoloDiff] = useState<'EASY' | 'MEDIUM' | 'EXPERT'>('MEDIUM');
   const [soloBots, setSoloBots] = useState(5);
   const [error, setError] = useState<string | null>(null);
+  const [statsPlayer, setStatsPlayer] = useState<PlayerDTO | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -276,6 +278,7 @@ export function HomePage() {
                       player={p}
                       size="compact"
                       onClick={() => navigate('/players')}
+                      onInspectStats={() => setStatsPlayer(p)}
                     />
                   ))}
                 </div>
@@ -402,6 +405,8 @@ export function HomePage() {
           </div>
         </div>
       )}
+
+      <PlayerStatsModal player={statsPlayer} onClose={() => setStatsPlayer(null)} />
     </div>
   );
 }

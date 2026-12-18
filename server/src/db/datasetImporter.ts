@@ -12,6 +12,7 @@ import {
   getPositionGroup,
   usdMillionsToCents,
 } from '@faa/shared';
+import { rebalancePlayerDatabase } from './playerRebalancer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_RAW_DIR = path.resolve(__dirname, '..', '..', '..', 'data', 'raw');
@@ -388,7 +389,7 @@ export async function importFootballDatasets(
           gkKicking: pos === 'GK' ? parseIntSafe(row['GK Kicking'], ovr - 4) : null,
           gkPositioning: pos === 'GK' ? parseIntSafe(row['GK Positioning'], ovr - 1) : null,
           gkReflexes: pos === 'GK' ? parseIntSafe(row['GK Reflexes'], ovr) : null,
-          gkSpeed: pos === 'GK' ? Math.max(40, Math.min(75, pac)) : null,
+          gkSpeed: pos === 'GK' ? def : null,
           playStyles: JSON.stringify(playStyles),
           weakFoot: parseIntSafe(row['Weak foot'], 3),
           skillMoves: parseIntSafe(row['Skill moves'], 3),
@@ -756,6 +757,77 @@ export async function importFootballDatasets(
       });
     }
   });
+
+  // Apply realistic attribute rebalance + 29-stat sub-attribute enrichment before batch insert
+  const rebalanced = rebalancePlayerDatabase(
+    playersToInsert.map((p) => ({
+      id: p.id,
+      canonicalKey: p.canonicalKey,
+      name: p.name,
+      displayName: p.displayName,
+      ovr: p.ovr,
+      primaryPosition: p.primaryPosition,
+      secondaryPositions: p.secondaryPositions,
+      positionGroup: p.positionGroup,
+      nationality: p.nationality,
+      nationalityCode: p.nationalityCode,
+      league: p.league,
+      club: p.club,
+      era: p.era,
+      decade: p.decade,
+      seasonLabel: p.seasonLabel,
+      versionType: p.versionType,
+      isLegend: p.isLegend,
+      cardTier: p.cardTier,
+      ratingSource: p.ratingSource,
+      pac: p.pac,
+      sho: p.sho,
+      pas: p.pas,
+      dri: p.dri,
+      def: p.def,
+      phy: p.phy,
+      gkDiving: p.gkDiving,
+      gkHandling: p.gkHandling,
+      gkKicking: p.gkKicking,
+      gkPositioning: p.gkPositioning,
+      gkReflexes: p.gkReflexes,
+      gkSpeed: p.gkSpeed,
+    })),
+    resolvedDir
+  );
+  const recMap = new Map(rebalanced.records.map((r) => [r.id, r]));
+  for (const p of playersToInsert) {
+    const rec = recMap.get(p.id);
+    if (rec) {
+      Object.assign(p, {
+        canonicalKey: rec.canonicalKey,
+        ovr: rec.ovr,
+        pac: rec.pac,
+        sho: rec.sho,
+        pas: rec.pas,
+        dri: rec.dri,
+        def: rec.def,
+        phy: rec.phy,
+        gkDiving: rec.gkDiving,
+        gkHandling: rec.gkHandling,
+        gkKicking: rec.gkKicking,
+        gkPositioning: rec.gkPositioning,
+        gkReflexes: rec.gkReflexes,
+        gkSpeed: rec.gkSpeed,
+        nationality: rec.nationality,
+        nationalityCode: rec.nationalityCode,
+        seasonLabel: rec.seasonLabel,
+        ratingSource: rec.ratingSource,
+        cardTier: rec.cardTier,
+        priceCategory: rec.priceCategory,
+        basePriceCents: BigInt(rec.basePriceCents),
+        subAttributesJson: rec.subAttributesJson,
+        attributeStatus: rec.attributeStatus,
+        attributeMethodology: rec.attributeMethodology,
+        careerSummary: rec.careerSummary,
+      });
+    }
+  }
 
   // Batch insert players (ignore duplicates on re-seed)
   const BATCH_SIZE = 250;

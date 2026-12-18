@@ -1,0 +1,116 @@
+[
+  {
+    "id": "rma",
+    "name": "Real Madrid",
+    "file": "/clubs/rma.svg",
+    "sourceUrl": "https://upload.wikimedia.org/wikipedia/en/5/56/Real_Madrid_CF.svg"
+  },
+  {
+    "id": "mci",
+    "name": "Manchester City",
+    "file": "/clubs/mci.svg",
+    "sourceUrl": "https://upload.wikimedia.org/wikipedia/en/e/eb/Manchester_City_FC_badge.svg"
+  },
+  {
+    "id": "fcb",
+    "name": "FC Barcelona",
+    "file": "/clubs/fcb.svg",
+    "sourceUrl": "Wikipedia:FC_Barcelona"
+  },
+  {
+    "id": "liv",
+    "name": "Liverpool FC",
+    "file": "/clubs/liv.svg",
+    "sourceUrl": "https://upload.wikimedia.org/wikipedia/en/0/0c/Liverpool_FC.svg"
+  },
+  {
+    "id": "bay",
+    "name": "Bayern Munich",
+    "file": "/clubs/bay.svg",
+    "sourceUrl": "Wikipedia:FC_Bayern_Munich"
+  },
+  {
+    "id": "ars",
+    "name": "Arsenal FC",
+    "file": "/clubs/ars.svg",
+    "sourceUrl": "https://upload.wikimedia.org/wikipedia/en/5/53/Arsenal_FC.svg"
+  },
+  {
+    "id": "int",
+    "name": "Inter Milan",
+    "file": "/clubs/int.svg",
+    "sourceUrl": "Wikipedia:Inter_Milan"
+  },
+  {
+    "id": "acm",
+    "name": "AC Milan",
+    "file": "/clubs/acm.svg",
+    "sourceUrl": "Wikipedia:AC_Milan"
+  },
+  {
+    "id": "juv",
+    "name": "Juventus",
+    "file": "/clubs/juv.svg",
+    "sourceUrl": "https://upload.wikimedia.org/wikipedia/commons/e/ed/Juventus_FC_-_logo_black_%28Italy%2C_2020%29.svg"
+  },
+  {
+    "id": "che",
+    "name": "Chelsea FC",
+    "file": "/clubs/che.svg",
+    "sourceUrl": "https://upload.wikimedia.org/wikipedia/en/c/cc/Chelsea_FC.svg"
+  },
+  {
+    "id": "mun",
+    "name": "Manchester United",
+    "file": "/clubs/mun.svg",
+    "sourceUrl": "https://upload.wikimedia.org/wikipedia/en/7/7a/Manchester_United_FC_crest.svg"
+  },
+  {
+    "id": "atm",
+    "name": "Atlético Madrid",
+    "file": "/clubs/atm.svg",
+    "sourceUrl": "https://upload.wikimedia.org/wikipedia/en/f/f9/Atletico_Madrid_Logo_2024.svg"
+  },
+  {
+    "id": "bvb",
+    "name": "Borussia Dortmund",
+    "file": "/clubs/bvb.svg",
+    "sourceUrl": "https://upload.wikimedia.org/wikipedia/commons/6/67/Borussia_Dortmund_logo.svg"
+  },
+  {
+    "id": "nap",
+    "name": "SSC Napoli",
+    "file": "/clubs/nap.svg",
+    "sourceUrl": "https://upload.wikimedia.org/wikipedia/commons/4/4d/SSC_Napoli_2025_%28white_and_azure%29.svg"
+  },
+  {
+    "id": "ajx",
+    "name": "AFC Ajax",
+    "file": "/clubs/ajx.png",
+    "sourceUrl": "https://upload.wikimedia.org/wikipedia/commons/0/0d/Logo_AFC_Ajax_%281928-1991%2C_2025-%29.png"
+  },
+  {
+    "id": "slb",
+    "name": "SL Benfica",
+    "file": "/clubs/slb.svg",
+    "sourceUrl": "https://upload.wikimedia.org/wikipedia/en/a/a2/SL_Benfica_logo.svg"
+  },
+  {
+    "id": "b04",
+    "name": "Bayer Leverkusen",
+    "file": "/clubs/b04.svg",
+    "sourceUrl": "https://upload.wikimedia.org/wikipedia/en/5/59/Bayer_04_Leverkusen_logo.svg"
+  },
+  {
+    "id": "tot",
+    "name": "Tottenham Hotspur",
+    "file": "/clubs/tot.svg",
+    "sourceUrl": "https://upload.wikimedia.org/wikipedia/en/b/b4/Tottenham_Hotspur.svg"
+  },
+  {
+    "id": "por",
+    "name": "FC Porto",
+    "file": "/clubs/por.svg",
+    "sourceUrl": "https://upload.wikimedia.org/wikipedia/en/f/f1/FC_Porto.svg"
+  }
+]

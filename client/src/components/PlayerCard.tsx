@@ -2,11 +2,14 @@ import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { CardTier, PlayerDTO } from '@faa/shared';
 import { useApp } from '../context/AppContext';
+import { PlayerAvatar } from './PlayerAvatar';
+import { ClubCrestInline } from './ClubBadge';
 
 interface PlayerCardProps {
   player: PlayerDTO;
   size?: 'compact' | 'md' | 'hero';
   interactive?: boolean;
+  priority?: boolean;
   onClick?: () => void;
 }
 
@@ -95,7 +98,13 @@ function nationFlagEmoji(code: string): string {
   return String.fromCodePoint(...[...cc].map((c) => 127397 + c.charCodeAt(0)));
 }
 
-export function PlayerCard({ player, size = 'md', interactive = true, onClick }: PlayerCardProps) {
+export const PlayerCard = React.memo(function PlayerCard({
+  player,
+  size = 'md',
+  interactive = true,
+  priority = false,
+  onClick,
+}: PlayerCardProps) {
   const { reducedMotion } = useApp();
   const [tilt, setTilt] = useState({ x: 0, y: 0 });
   const theme = TIER_STYLES[player.cardTier] ?? TIER_STYLES.MODERN_STAR;
@@ -196,7 +205,7 @@ export function PlayerCard({ player, size = 'md', interactive = true, onClick }:
           <span className={`text-[9px] font-bold mt-0.5 ${theme.muted}`}>{player.nationalityCode}</span>
         </div>
 
-        {/* Silhouette / Avatar Emblem */}
+        {/* Player Photo Emblem */}
         <div className="relative flex-1 flex items-center justify-center">
           <div
             className="w-24 h-24 rounded-full flex items-center justify-center border-2 relative overflow-hidden"
@@ -205,24 +214,13 @@ export function PlayerCard({ player, size = 'md', interactive = true, onClick }:
               background: 'radial-gradient(circle at 50% 35%, rgba(255,255,255,0.16), rgba(0,0,0,0.32))',
             }}
           >
-            {player.photoUrl ? (
-              <img
-                src={player.photoUrl}
-                alt={player.name}
-                loading="lazy"
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <div className="flex flex-col items-center justify-center text-center">
-                <svg viewBox="0 0 64 64" className="w-12 h-12 opacity-40 mb-[-14px]">
-                  <circle cx="32" cy="20" r="11" fill="currentColor" />
-                  <path d="M12 56 C12 40 20 34 32 34 C44 34 52 40 52 56 Z" fill="currentColor" />
-                </svg>
-                <span className="font-display text-lg font-extrabold tracking-widest opacity-90">
-                  {initials}
-                </span>
-              </div>
-            )}
+            <PlayerAvatar
+              player={player}
+              size="card"
+              rounded="full"
+              priority={priority}
+              className="border-0 bg-transparent"
+            />
           </div>
         </div>
       </div>
@@ -232,8 +230,11 @@ export function PlayerCard({ player, size = 'md', interactive = true, onClick }:
         <div className="font-display text-xl font-extrabold uppercase tracking-wide truncate">
           {player.name}
         </div>
-        <div className={`text-[11px] font-medium truncate ${theme.muted}`}>
-          {player.club} · {player.league}
+        <div className={`mt-0.5 flex items-center justify-center gap-1.5 text-[11px] font-medium truncate ${theme.muted}`}>
+          <ClubCrestInline clubName={player.club} size="xs" />
+          <span className="truncate">
+            {player.club} · {player.league}
+          </span>
         </div>
       </div>
 
@@ -258,4 +259,4 @@ export function PlayerCard({ player, size = 'md', interactive = true, onClick }:
       </div>
     </motion.div>
   );
-}
+});

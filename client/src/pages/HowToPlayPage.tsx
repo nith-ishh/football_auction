@@ -19,9 +19,10 @@ export function HowToPlayPage() {
             <span>1. Live Bidding & Increments</span>
           </div>
           <p className="text-xs text-[#94A3B8] leading-relaxed">
-            Every player enters the block at a base price. In Dynamic Increment mode, increments scale
-            automatically: $500K below $10M, $1M ($10–50M), $2M ($50–100M), $5M ($100–200M), and $10M
-            above $200M. You can bid in USD or INR Crores.
+            Every ICON/Legend and STAR (84+ OVR / Prime) player opens at a base price of <strong>$5M</strong>,
+            and Normal players open at <strong>$2M</strong>. After the opening base-price bid, managers raise
+            using five fixed increments: <strong>+$250K, +$500K, +$750K, +$1M, or +$2M</strong>, with live
+            USD and INR (Crores/Lakhs) equivalents locked per room.
           </p>
         </div>
 

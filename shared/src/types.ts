@@ -40,6 +40,7 @@ export type CardTier =
   | 'BUDGET_PLAYER';
 
 export type PlayerVersionType = 'CURRENT' | 'PRIME' | 'LEGEND';
+export type PlayerPriceCategory = 'ICON_LEGEND' | 'STAR' | 'NORMAL';
 export type PositionGroup = 'GK' | 'DEF' | 'MID' | 'FWD';
 export type CurrencyDisplayMode = 'BOTH' | 'USD' | 'INR';
 export type AIDifficulty = 'EASY' | 'MEDIUM' | 'EXPERT';
@@ -97,6 +98,9 @@ export interface PlayerDTO {
   sourceLicense: string;
   externalUrl: string | null;
   photoUrl: string | null;
+  photoSource?: string | null;
+  photoAttribution?: string | null;
+  priceCategory?: PlayerPriceCategory;
   basePriceCents: number; // integer USD cents
   marketValueCents: number;
   attributes: PlayerAttributes;
@@ -117,6 +121,9 @@ export interface ClubPreset {
   secondaryColor: string;
   accentColor: string;
   league: string;
+  logoUrl?: string;
+  logoSource?: string;
+  logoLicense?: string;
   isCustom?: boolean;
 }
 
@@ -248,9 +255,30 @@ export interface ActiveLotDTO {
   recentBids: BidDTO[];
 }
 
+export interface BidAcceptedDeltaDTO {
+  roomId: string;
+  stateVersion: number;
+  lotIndex: number;
+  playerId: string;
+  bid: BidDTO;
+  currentBidCents: number;
+  highestBidderId: string;
+  highestBidderName: string;
+  highestBidderClub: string;
+  highestBidderClubCode: string;
+  highestBidderColor: string;
+  nextMinimumBidCents: number;
+  deadlineEpochMs: number;
+  extensionsUsed: number;
+  sequenceNumber: number;
+  clearedTemporaryPassParticipantId?: string;
+  serverTimeEpochMs: number;
+}
+
 export interface RoomStateDTO {
   id: string;
   code: string;
+  stateVersion?: number;
   state: AuctionState;
   previousStateBeforePause: AuctionState | null;
   config: RoomConfigDTO;

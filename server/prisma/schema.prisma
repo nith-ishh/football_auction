@@ -43,6 +43,9 @@ model Player {
   sourceLicense      String
   externalUrl        String?
   photoUrl           String?
+  photoSource        String?
+  photoAttribution   String?
+  priceCategory      String   @default("NORMAL")
   basePriceCents     BigInt
   marketValueCents   BigInt
   pac                Int
@@ -178,6 +181,7 @@ model Bid {
   @@unique([roomId, idempotencyKey])
   @@unique([roomId, playerId, sequenceNumber])
   @@index([roomId, playerId])
+  @@index([roomId, createdAt])
 }
 
 model RoomChatMessage {

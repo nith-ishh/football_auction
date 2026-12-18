@@ -2,9 +2,11 @@ import { Player, Prisma, PrismaClient } from '@prisma/client';
 import {
   CardTier,
   PlayerDTO,
+  PlayerPriceCategory,
   PlayerVersionType,
   PositionGroup,
   RoomConfigDTO,
+  classifyPlayerPriceCategory,
   getPositionGroup,
 } from '@faa/shared';
 
@@ -44,6 +46,9 @@ export function toPlayerDTO(row: Player): PlayerDTO {
     sourceLicense: row.sourceLicense,
     externalUrl: row.externalUrl,
     photoUrl: row.photoUrl,
+    photoSource: (row as any).photoSource ?? null,
+    photoAttribution: (row as any).photoAttribution ?? null,
+    priceCategory: ((row as any).priceCategory as PlayerPriceCategory) || classifyPlayerPriceCategory(row),
     basePriceCents: Number(row.basePriceCents),
     marketValueCents: Number(row.marketValueCents),
     attributes: {

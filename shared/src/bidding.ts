@@ -1,4 +1,4 @@
-import { AuctionState, IncrementMode, PositionGroup } from './types.js';
+import { AuctionState, CardTier, IncrementMode, PlayerPriceCategory, PlayerVersionType, PositionGroup } from './types.js';
 import { usdMillionsToCents } from './currency.js';
 
 export const FIXED_BID_INCREMENTS = [
@@ -7,8 +7,65 @@ export const FIXED_BID_INCREMENTS = [
   { label: '+$750K', amountCents: usdMillionsToCents(0.75) },
   { label: '+$1M', amountCents: usdMillionsToCents(1) },
   { label: '+$2M', amountCents: usdMillionsToCents(2) },
-  { label: '+$5M', amountCents: usdMillionsToCents(5) },
 ] as const;
+
+/**
+ * Configurable Category Base Pricing Rule:
+ * - ICON / Legend players (LEGEND version / CLASSIC_ICON / PRIME_LEGEND): $5 Million
+ * - STAR players (PRIME version, ELITE_PLAYER, MODERN_STAR, or OVR >= starMinOvr [default 84]): $5 Million
+ * - Normal players (all remaining active/standard/emerging/budget players below starMinOvr): $2 Million
+ */
+export const DEFAULT_STAR_MIN_OVR = 84;
+export const ICON_OR_STAR_BASE_PRICE_CENTS = usdMillionsToCents(5); // 500_000_000
+export const NORMAL_BASE_PRICE_CENTS = usdMillionsToCents(2);      // 200_000_000
+
+export function classifyPlayerPriceCategory(
+  player: {
+    versionType: PlayerVersionType | string;
+    isLegend?: boolean;
+    cardTier?: CardTier | string;
+    ovr: number;
+  },
+  starMinOvr: number = DEFAULT_STAR_MIN_OVR
+): PlayerPriceCategory {
+  if (
+    player.versionType === 'LEGEND' ||
+    player.isLegend ||
+    player.cardTier === 'CLASSIC_ICON' ||
+    player.cardTier === 'PRIME_LEGEND'
+  ) {
+    return 'ICON_LEGEND';
+  }
+  if (
+    player.versionType === 'PRIME' ||
+    player.cardTier === 'ELITE_PLAYER' ||
+    player.cardTier === 'MODERN_STAR' ||
+    player.ovr >= starMinOvr
+  ) {
+    return 'STAR';
+  }
+  return 'NORMAL';
+}
+
+export function getCategoryBasePriceCents(category: PlayerPriceCategory): number {
+  return category === 'NORMAL' ? NORMAL_BASE_PRICE_CENTS : ICON_OR_STAR_BASE_PRICE_CENTS;
+}
+
+export function getPlayerCategoryBasePriceCents(
+  player: {
+    versionType: PlayerVersionType | string;
+    isLegend?: boolean;
+    cardTier?: CardTier | string;
+    ovr: number;
+  },
+  starMinOvr: number = DEFAULT_STAR_MIN_OVR
+): { category: PlayerPriceCategory; basePriceCents: number } {
+  const category = classifyPlayerPriceCategory(player, starMinOvr);
+  return {
+    category,
+    basePriceCents: getCategoryBasePriceCents(category),
+  };
+}
 
 export const ALLOWED_BID_INCREMENT_CENTS: number[] = FIXED_BID_INCREMENTS.map(
   (inc) => inc.amountCents
@@ -80,10 +137,7 @@ export function isValidFixedIncrementAmount(params: {
     return false;
   }
   if (!params.hasHighestBidder) {
-    if (params.bidAmountCents === params.basePriceCents) return true;
-    return ALLOWED_BID_INCREMENT_CENTS.some(
-      (inc) => params.bidAmountCents === params.basePriceCents + inc
-    );
+    return params.bidAmountCents === params.basePriceCents;
   }
   return ALLOWED_BID_INCREMENT_CENTS.some(
     (inc) => params.bidAmountCents === params.currentBidCents + inc
@@ -291,7 +345,7 @@ export function validateBidRequest(input: BidValidationInput): BidValidationResu
       return {
         valid: false,
         code: 'INVALID_BID_INCREMENT',
-        reason: 'Arbitrary custom bids are disabled. Choose one of the 6 allowed increments (+$250K, +$500K, +$750K, +$1M, +$2M, +$5M).',
+        reason: 'Arbitrary custom bids are disabled. Choose one of the 5 allowed increments (+$250K, +$500K, +$750K, +$1M, +$2M).',
         maxAllowedBidCents: budgetInfo.maxAllowedBidCents,
       };
     }

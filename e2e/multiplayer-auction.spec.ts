@@ -77,11 +77,12 @@ test.describe('Football Auction Arena — Complete 4-Manager Multiplayer Accepta
       // Start auction
       await p1.getByRole('button', { name: /Start Auction/i }).click();
 
-      // Verify custom bid input is completely removed and all 5 increment buttons exist
+      // Verify custom bid input and +$5M are removed and all 5 increment buttons exist
       const baseBidBtn1 = p1.getByRole('button', { name: /Bid Base Price/i });
       await expect(baseBidBtn1).toBeEnabled({ timeout: 12_000 });
       await expect(p1.getByPlaceholder(/Custom bid/i)).toHaveCount(0);
-      for (const label of ['+$250K', '+$500K', '+$750K', '+$1M', '+$2M', '+$5M']) {
+      await expect(p1.getByRole('button', { name: /\+\$5M/ })).toHaveCount(0);
+      for (const label of ['+$250K', '+$500K', '+$750K', '+$1M', '+$2M']) {
         await expect(p1.getByRole('button', { name: label }).first()).toBeVisible();
       }
 
@@ -107,8 +108,8 @@ test.describe('Football Auction Arena — Complete 4-Manager Multiplayer Accepta
       ]);
       await expect(p1.getByText(/Leading:/i)).toBeVisible();
 
-      // Manager 4 raises with +$5M to win Lot #1
-      await p4.getByRole('button', { name: '+$5M' }).first().click();
+      // Manager 4 raises with +$2M to win Lot #1
+      await p4.getByRole('button', { name: '+$2M' }).first().click();
       await expect(p1.getByText(/Leading: Liverpool FC/i)).toBeVisible();
 
       // Wait for countdown -> SOLD -> Lot #2 opens

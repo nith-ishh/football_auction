@@ -38,6 +38,9 @@ const clubSchema = z.object({
   secondaryColor: z.string().min(4).max(16),
   accentColor: z.string().min(4).max(16),
   league: z.string().min(1).max(64),
+  logoUrl: z.string().max(500).optional(),
+  logoSource: z.string().max(300).optional(),
+  logoLicense: z.string().max(300).optional(),
   isCustom: z.boolean().optional(),
 });
 
@@ -57,6 +60,10 @@ export function createAppServer(prisma: PrismaClient, corsOrigin = '*'): ServerC
       origin: resolvedOrigin,
       credentials: true,
     },
+    perMessageDeflate: false,
+    pingInterval: 15000,
+    pingTimeout: 10000,
+    transports: ['websocket', 'polling'],
   });
 
   const engine = new AuctionEngine(prisma);
@@ -433,26 +440,31 @@ export function createAppServer(prisma: PrismaClient, corsOrigin = '*'): ServerC
 
     socket.on('room:auth', async (payload: { roomCode: string; sessionToken?: string }, ack) => {
       try {
-        const roomState = await engine.getRoomStateByCode(payload.roomCode);
-        boundRoomId = roomState.id;
-        socket.join(roomState.id);
+        const authRes = await engine.authenticateAndJoinSocket(
+          payload.roomCode,
+          payload.sessionToken
+        );
+        boundRoomId = authRes.room.id;
+        boundParticipantId = authRes.participantId;
+        socket.join(authRes.room.id);
 
-        if (payload.sessionToken) {
-          const auth = await engine.authenticateParticipant(roomState.id, payload.sessionToken);
-          if (auth) {
-            boundParticipantId = auth.id;
-            await engine.setParticipantConnection(roomState.id, auth.id, true);
-          }
-        }
-
-        const fresh = await engine.getRoomStateById(roomState.id);
         if (typeof ack === 'function') {
-          ack({ ok: true, room: fresh, participantId: boundParticipantId });
+          ack({ ok: true, room: authRes.room, participantId: boundParticipantId });
         }
       } catch (err) {
         if (typeof ack === 'function') {
           ack({ ok: false, error: (err as Error).message });
         }
+      }
+    });
+
+    socket.on('room:sync', async (_payload, ack) => {
+      try {
+        if (!boundRoomId) throw new Error('Socket session is not bound to a room.');
+        const fresh = await engine.getRoomStateById(boundRoomId);
+        ack?.({ ok: true, room: fresh });
+      } catch (err) {
+        ack?.({ ok: false, error: (err as Error).message });
       }
     });
 
@@ -485,7 +497,15 @@ export function createAppServer(prisma: PrismaClient, corsOrigin = '*'): ServerC
 
     socket.on(
       'auction:bid',
-      async (payload: { playerId: string; amountCents: number; idempotencyKey: string }, ack) => {
+      async (
+        payload: {
+          playerId: string;
+          amountCents: number;
+          idempotencyKey: string;
+          expectedVersion?: number;
+        },
+        ack
+      ) => {
         try {
           const { roomId, participantId } = requireAuth();
           const res = await engine.placeBid({
@@ -494,10 +514,24 @@ export function createAppServer(prisma: PrismaClient, corsOrigin = '*'): ServerC
             playerId: payload.playerId,
             amountCents: Math.round(Number(payload.amountCents)),
             idempotencyKey: payload.idempotencyKey,
+            expectedVersion:
+              typeof payload.expectedVersion === 'number' ? payload.expectedVersion : undefined,
           });
-          ack?.({ ok: true, bid: res.bid });
-        } catch (err) {
-          ack?.({ ok: false, error: (err as Error).message });
+          ack?.({
+            ok: true,
+            bid: res.bid,
+            delta: res.delta,
+            stateVersion: res.stateVersion,
+            timing: res.timing,
+          });
+        } catch (err: any) {
+          ack?.({
+            ok: false,
+            code: err?.code || 'BID_REJECTED',
+            error: err?.message || 'Bid rejected.',
+            stateVersion: err?.stateVersion,
+            delta: err?.latestDelta,
+          });
         }
       }
     );

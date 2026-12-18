@@ -8,6 +8,8 @@ import {
   getNextMinimumBidCents,
   isValidFixedIncrementAmount,
   rankTeams,
+  getPlayerCategoryBasePriceCents,
+  classifyPlayerPriceCategory,
   usdMillionsToCents,
   validateBidRequest,
   PlayerDTO,
@@ -55,15 +57,15 @@ function makePlayer(overrides: Partial<PlayerDTO> & { id: string; name: string; 
 }
 
 describe('Bidding & Smart Budget Protection', () => {
-  it('computes fixed increment minimum and validates all 6 predefined increments while rejecting arbitrary custom bids', () => {
+  it('computes fixed increment minimum and validates all 5 predefined increments while rejecting arbitrary custom bids', () => {
     expect(FIXED_BID_INCREMENTS.map((i) => i.label)).toEqual([
       '+$250K',
       '+$500K',
       '+$750K',
       '+$1M',
       '+$2M',
-      '+$5M',
     ]);
+    expect(FIXED_BID_INCREMENTS).toHaveLength(5);
     expect(getDynamicIncrementCents(usdMillionsToCents(5))).toBe(usdMillionsToCents(0.25));
 
     const current = usdMillionsToCents(20);
@@ -176,6 +178,17 @@ describe('Bidding & Smart Budget Protection', () => {
       }).code
     ).toBe('BUDGET_PROTECTION_EXCEEDED');
     expect(validateBidRequest({ ...baseInput, idempotencyAlreadyProcessed: true }).code).toBe('DUPLICATE_REQUEST');
+  });
+
+  it('enforces category base pricing ($5M ICON/STAR, $2M Normal)', () => {
+    expect(classifyPlayerPriceCategory({ versionType: 'LEGEND', isLegend: true, cardTier: 'CLASSIC_ICON', ovr: 98 })).toBe('ICON_LEGEND');
+    expect(classifyPlayerPriceCategory({ versionType: 'PRIME', cardTier: 'ELITE_PLAYER', ovr: 91 })).toBe('STAR');
+    expect(classifyPlayerPriceCategory({ versionType: 'CURRENT', cardTier: 'MODERN_STAR', ovr: 84 })).toBe('STAR');
+    expect(classifyPlayerPriceCategory({ versionType: 'CURRENT', cardTier: 'STANDARD_PLAYER', ovr: 83 })).toBe('NORMAL');
+
+    expect(getPlayerCategoryBasePriceCents({ versionType: 'LEGEND', ovr: 92 }).basePriceCents).toBe(usdMillionsToCents(5));
+    expect(getPlayerCategoryBasePriceCents({ versionType: 'CURRENT', cardTier: 'MODERN_STAR', ovr: 84 }).basePriceCents).toBe(usdMillionsToCents(5));
+    expect(getPlayerCategoryBasePriceCents({ versionType: 'CURRENT', cardTier: 'STANDARD_PLAYER', ovr: 81 }).basePriceCents).toBe(usdMillionsToCents(2));
   });
 });
 

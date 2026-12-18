@@ -23,6 +23,7 @@ import {
 } from '@faa/shared';
 import { MoneyDisplay } from './MoneyDisplay';
 import { ClubBadge } from './ClubBadge';
+import { PlayerAvatar } from './PlayerAvatar';
 
 interface SquadAndFormationPanelProps {
   participant: RoomParticipantDTO;
@@ -357,17 +358,20 @@ export function SquadAndFormationPanel({
                       }`}
                     >
                       <div
-                        className={`relative flex h-12 w-12 sm:h-14 sm:w-14 flex-col items-center justify-center rounded-xl border-2 bg-[#080D14]/90 shadow-lg transition group-hover:scale-105 ${
+                        className={`relative flex h-14 w-14 sm:h-16 sm:w-16 flex-col items-center justify-center rounded-xl border-2 bg-[#080D14]/90 shadow-lg transition group-hover:scale-105 overflow-hidden ${
                           item ? suitColor : 'border-dashed border-white/40'
                         }`}
                       >
                         {item ? (
                           <>
-                            <span className="font-display text-lg font-extrabold leading-none text-[#FFD700] tabular-nums">
-                              {item.player.ovr}
-                            </span>
-                            <span className="text-[9px] font-bold text-[#94A3B8]">
-                              {item.player.primaryPosition}
+                            <PlayerAvatar
+                              player={item.player}
+                              size="xs"
+                              rounded="full"
+                              className="h-8 w-8 border-white/30"
+                            />
+                            <span className="mt-0.5 font-display text-[11px] font-extrabold leading-none text-[#FFD700] tabular-nums">
+                              {item.player.ovr} {item.player.primaryPosition}
                             </span>
                             {isCaptain && (
                               <span
@@ -490,8 +494,9 @@ export function SquadAndFormationPanel({
                       onDragStart={(e) => e.dataTransfer.setData('text/plain', s.player.id)}
                       className="flex items-center justify-between rounded-lg border border-white/10 bg-[#080D14] px-2.5 py-1.5 text-xs cursor-grab active:cursor-grabbing"
                     >
-                      <span className="font-semibold text-[#F8FAFC] truncate">
-                        {s.player.displayName}
+                      <span className="flex items-center gap-2 font-semibold text-[#F8FAFC] truncate">
+                        <PlayerAvatar player={s.player} size="xs" />
+                        <span className="truncate">{s.player.displayName}</span>
                       </span>
                       <span className="font-display font-extrabold text-[#FFD700] tabular-nums">
                         {s.player.ovr} {s.player.primaryPosition}
@@ -648,7 +653,12 @@ export function SquadAndFormationPanel({
                       <td className="px-3 py-2 font-display text-base font-extrabold text-[#FFD700] tabular-nums">
                         {s.player.ovr}
                       </td>
-                      <td className="px-3 py-2 font-semibold text-[#F8FAFC]">{s.player.displayName}</td>
+                      <td className="px-3 py-2 font-semibold text-[#F8FAFC]">
+                        <div className="flex items-center gap-2">
+                          <PlayerAvatar player={s.player} size="xs" />
+                          <span>{s.player.displayName}</span>
+                        </div>
+                      </td>
                       <td className="px-3 py-2">{s.player.primaryPosition}</td>
                       <td className="px-3 py-2 text-[#94A3B8]">{s.player.seasonLabel}</td>
                       <td className="px-3 py-2">

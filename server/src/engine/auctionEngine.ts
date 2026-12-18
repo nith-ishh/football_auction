@@ -6,9 +6,11 @@ import {
   ActiveLotDTO,
   AuctionMode,
   AuctionState,
+  BidAcceptedDeltaDTO,
   BidDTO,
   CLUB_PRESETS,
   ClubPreset,
+  PlayerDTO,
   PurchasedPlayerDTO,
   RoomConfigDTO,
   RoomParticipantDTO,
@@ -77,7 +79,7 @@ export function getDefaultRoomConfig(mode: AuctionMode = 'ALL_TIME_MEGA'): RoomC
     fixedIncrementCents: usdMillionsToCents(1),
     minSquadSize: 15,
     maxSquadSize: 23,
-    minAcquisitionPriceCents: usdMillionsToCents(1),
+    minAcquisitionPriceCents: usdMillionsToCents(2),
     playerPoolSize: 400,
     allowDuplicatePlayers: false,
     enforcePositionMinimums: true,
@@ -127,11 +129,48 @@ export class AuctionEngine {
   private aiTimers = new Map<string, NodeJS.Timeout>();
   private hostGraceTimers = new Map<string, NodeJS.Timeout>();
   private roomCache = new Map<string, RoomStateDTO>();
+  private roomCodeToId = new Map<string, string>();
+  private tokenToAuthCache = new Map<string, { roomId: string; participantId: string }>();
+  private roomPlayersCache = new Map<string, Map<string, PlayerDTO>>();
+  private roomQueueIdsCache = new Map<string, string[]>();
+  private roomStateVersions = new Map<string, number>();
   private processedIdempKeys = new Map<string, Set<string>>();
   private io: SocketIOServer | null = null;
   private isShuttingDown = false;
 
   constructor(private prisma: PrismaClient) {}
+
+  private getStateVersion(roomId: string): number {
+    return this.roomStateVersions.get(roomId) ?? 1;
+  }
+
+  private bumpStateVersion(roomId: string): number {
+    const next = (this.roomStateVersions.get(roomId) ?? 1) + 1;
+    this.roomStateVersions.set(roomId, next);
+    return next;
+  }
+
+  private buildBidDelta(roomId: string, stateVersion: number, lot: ActiveLotDTO, bidDto: BidDTO, clearedTemporaryPassParticipantId?: string): BidAcceptedDeltaDTO {
+    return {
+      roomId,
+      stateVersion,
+      lotIndex: lot.lotIndex,
+      playerId: lot.player.id,
+      bid: bidDto,
+      currentBidCents: lot.currentBidCents,
+      highestBidderId: bidDto.participantId,
+      highestBidderName: bidDto.participantName,
+      highestBidderClub: bidDto.clubName,
+      highestBidderClubCode: bidDto.clubShortCode,
+      highestBidderColor: bidDto.clubColor,
+      nextMinimumBidCents: lot.nextMinimumBidCents,
+      deadlineEpochMs: lot.deadlineEpochMs ?? Date.now(),
+      extensionsUsed: lot.extensionsUsed,
+      sequenceNumber: lot.sequenceNumber,
+      ...(clearedTemporaryPassParticipantId ? { clearedTemporaryPassParticipantId } : {}),
+      serverTimeEpochMs: Date.now(),
+    };
+  }
 
   attachSocketServer(io: SocketIOServer): void {
     this.io = io;
@@ -444,13 +483,25 @@ export class AuctionEngine {
         },
       });
 
+      this.bumpStateVersion(freshRoom.id);
       const state = await this.getRoomStateById(freshRoom.id);
-      await this.broadcastRoomState(freshRoom.id);
+      this.io?.to(freshRoom.id).emit('room:state', state);
       return { room: state, sessionToken: newToken, participantId: newId };
     });
   }
 
   async authenticateParticipant(roomCodeOrId: string, sessionToken: string) {
+    const cachedAuth = this.tokenToAuthCache.get(sessionToken);
+    if (cachedAuth) {
+      const targetId = this.roomCodeToId.get(roomCodeOrId.toUpperCase()) ?? roomCodeOrId;
+      if (cachedAuth.roomId === targetId) {
+        const cachedRoom = this.roomCache.get(cachedAuth.roomId);
+        const participant = cachedRoom?.participants.find((p) => p.id === cachedAuth.participantId);
+        if (participant) {
+          return { ...participant, roomId: cachedAuth.roomId, shortlistJson: '[]' };
+        }
+      }
+    }
     const participant = await this.prisma.roomParticipant.findUnique({
       where: { sessionToken },
       include: { room: true },
@@ -462,23 +513,71 @@ export class AuctionEngine {
     ) {
       return null;
     }
+    this.tokenToAuthCache.set(sessionToken, { roomId: participant.room.id, participantId: participant.id });
+    this.roomCodeToId.set(participant.room.code, participant.room.id);
     return participant;
+  }
+
+  /**
+   * High-speed Socket.IO auth: serves from warm memory cache in 0-1 DB queries
+   * instead of re-fetching full squads on every client handshake.
+   */
+  async authenticateAndJoinSocket(
+    roomCode: string,
+    sessionToken?: string
+  ): Promise<{ room: RoomStateDTO; participantId: string | null }> {
+    const upperCode = roomCode.trim().toUpperCase();
+    let roomId = this.roomCodeToId.get(upperCode);
+    let roomState = roomId ? this.roomCache.get(roomId) : undefined;
+
+    if (!roomState) {
+      roomState = await this.getRoomStateByCode(upperCode);
+    }
+    const resolvedRoomId = roomState.id;
+
+    let participantId: string | null = null;
+    if (sessionToken) {
+      const cachedAuth = this.tokenToAuthCache.get(sessionToken);
+      if (cachedAuth && cachedAuth.roomId === resolvedRoomId) {
+        participantId = cachedAuth.participantId;
+      } else {
+        const row = await this.prisma.roomParticipant.findUnique({
+          where: { sessionToken },
+          select: { id: true, roomId: true, isRemoved: true },
+        });
+        if (row && !row.isRemoved && row.roomId === resolvedRoomId) {
+          participantId = row.id;
+          this.tokenToAuthCache.set(sessionToken, { roomId: resolvedRoomId, participantId: row.id });
+        }
+      }
+
+      if (participantId) {
+        await this.setParticipantConnection(resolvedRoomId, participantId, true);
+        roomState = this.roomCache.get(resolvedRoomId) ?? roomState;
+      }
+    }
+
+    return {
+      room: { ...roomState, serverTimeEpochMs: Date.now() },
+      participantId,
+    };
   }
 
   async setParticipantConnection(roomId: string, participantId: string, connected: boolean): Promise<void> {
     if (this.isShuttingDown) return;
     await this.withRoomLock(roomId, async () => {
       if (this.isShuttingDown) return;
-      const p = await this.prisma.roomParticipant.findUnique({ where: { id: participantId } });
-      if (!p || p.isRemoved) return;
+      const warm = this.roomCache.get(roomId);
+      const cachedParticipant = warm?.participants.find((p) => p.id === participantId);
 
+      // Persist connection flag silently (single lightweight SQL update)
       await this.prisma.roomParticipant.update({
         where: { id: participantId },
         data: { isConnected: connected, lastSeenAt: new Date() },
-      });
+      }).catch(() => undefined);
 
-      const room = await this.prisma.auctionRoom.findUnique({ where: { id: roomId } });
-      if (room && p.isHost) {
+      const isHost = cachedParticipant?.isHost ?? false;
+      if (isHost) {
         if (connected) {
           const existingGrace = this.hostGraceTimers.get(roomId);
           if (existingGrace) {
@@ -486,7 +585,7 @@ export class AuctionEngine {
             this.hostGraceTimers.delete(roomId);
           }
         } else {
-          const config = JSON.parse(room.configJson) as RoomConfigDTO;
+          const config = warm?.config ?? JSON.parse((await this.prisma.auctionRoom.findUniqueOrThrow({ where: { id: roomId } })).configJson);
           const existingGrace = this.hostGraceTimers.get(roomId);
           if (existingGrace) clearTimeout(existingGrace);
           const timer = setTimeout(() => {
@@ -496,7 +595,28 @@ export class AuctionEngine {
         }
       }
 
-      await this.broadcastRoomState(roomId);
+      if (warm && cachedParticipant) {
+        const nextVer = this.bumpStateVersion(roomId);
+        const updated: RoomStateDTO = {
+          ...warm,
+          stateVersion: nextVer,
+          serverTimeEpochMs: Date.now(),
+          participants: warm.participants.map((p) =>
+            p.id === participantId
+              ? { ...p, isConnected: connected, lastSeenAt: new Date().toISOString() }
+              : p
+          ),
+        };
+        this.roomCache.set(roomId, updated);
+        this.io?.to(roomId).emit('room:participant_status', {
+          roomId,
+          stateVersion: nextVer,
+          participantId,
+          isConnected: connected,
+        });
+      } else {
+        await this.broadcastRoomState(roomId);
+      }
     });
   }
 
@@ -594,7 +714,14 @@ export class AuctionEngine {
       // Lock exchange rate at auction start
       const rateInfo = await currencyService.getUsdToInrRate(this.prisma);
       const firstPlayerId = queue[0];
-      const firstPlayer = await this.prisma.player.findUniqueOrThrow({ where: { id: firstPlayerId } });
+      const queueRows = await this.prisma.player.findMany({ where: { id: { in: queue } } });
+      const playerMap = new Map<string, PlayerDTO>(queueRows.map((r) => [r.id, toPlayerDTO(r)]));
+      this.roomPlayersCache.set(roomId, playerMap);
+      this.roomQueueIdsCache.set(roomId, queue);
+
+      const firstPlayer = playerMap.get(firstPlayerId)
+        ? queueRows.find((r) => r.id === firstPlayerId)!
+        : await this.prisma.player.findUniqueOrThrow({ where: { id: firstPlayerId } });
       const host = room.participants.find((p) => p.id === actorParticipantId)!;
 
       this.assertValidTransition(room.state as AuctionState, 'PLAYER_REVEAL');
@@ -633,9 +760,11 @@ export class AuctionEngine {
         });
       });
 
-      await this.broadcastRoomState(roomId);
+      this.bumpStateVersion(roomId);
+      const state = await this.getRoomStateById(roomId);
+      this.io?.to(roomId).emit('room:state', state);
       this.scheduleRevealToOpen(roomId, 1800);
-      return this.getRoomStateById(roomId);
+      return state;
     });
   }
 
@@ -650,6 +779,44 @@ export class AuctionEngine {
 
   private async openBiddingForCurrentLot(roomId: string): Promise<void> {
     await this.withRoomLock(roomId, async () => {
+      const warm = this.roomCache.get(roomId);
+      if (warm && warm.state === 'PLAYER_REVEAL' && warm.activeLot) {
+        const durationSec =
+          warm.activeLot.roundType === 'ACCELERATED'
+            ? warm.config.acceleratedTimerSeconds || 10
+            : warm.config.timerSeconds || 15;
+        const deadlineEpochMs = Date.now() + durationSec * 1000;
+
+        this.assertValidTransition('PLAYER_REVEAL', 'BIDDING_OPEN');
+
+        await this.prisma.auctionRoom.update({
+          where: { id: roomId },
+          data: {
+            state: 'BIDDING_OPEN',
+            deadlineEpochMs: BigInt(deadlineEpochMs),
+            remainingMsWhenPaused: null,
+          },
+        });
+
+        const nextVer = this.bumpStateVersion(roomId);
+        const updated: RoomStateDTO = {
+          ...warm,
+          stateVersion: nextVer,
+          state: 'BIDDING_OPEN',
+          serverTimeEpochMs: Date.now(),
+          activeLot: {
+            ...warm.activeLot,
+            deadlineEpochMs,
+            remainingMsWhenPaused: null,
+          },
+        };
+        this.roomCache.set(roomId, updated);
+        this.io?.to(roomId).emit('room:state', updated);
+        this.scheduleLotTimer(roomId, durationSec * 1000);
+        this.scheduleAITurn(roomId);
+        return;
+      }
+
       const room = await this.prisma.auctionRoom.findUnique({ where: { id: roomId } });
       if (!room || room.state !== 'PLAYER_REVEAL' || !room.activePlayerId) return;
 
@@ -671,6 +838,7 @@ export class AuctionEngine {
         },
       });
 
+      this.bumpStateVersion(roomId);
       await this.broadcastRoomState(roomId);
       this.scheduleLotTimer(roomId, durationSec * 1000);
       this.scheduleAITurn(roomId);
@@ -696,7 +864,7 @@ export class AuctionEngine {
   }
 
   private async runSingleAIStep(roomId: string): Promise<void> {
-    const state = await this.getRoomStateById(roomId).catch(() => null);
+    const state = this.roomCache.get(roomId) ?? (await this.getRoomStateById(roomId).catch(() => null));
     if (!state || state.state !== 'BIDDING_OPEN' || !state.activeLot) return;
 
     const bots = state.participants.filter(
@@ -708,11 +876,10 @@ export class AuctionEngine {
     );
     if (bots.length === 0) return;
 
-    // Shuffle bots so one bot doesn't monopolize first bid
     const shuffled = [...bots].sort(() => Math.random() - 0.5);
-    const queueIds: string[] = JSON.parse(
-      (await this.prisma.auctionRoom.findUnique({ where: { id: roomId } }))?.playerQueueJson ?? '[]'
-    );
+    const queueIds =
+      this.roomQueueIdsCache.get(roomId) ??
+      JSON.parse((await this.prisma.auctionRoom.findUnique({ where: { id: roomId } }))?.playerQueueJson ?? '[]');
     const remainingPool = Math.max(0, queueIds.length - state.activeLot.lotIndex);
 
     for (const bot of shuffled) {
@@ -755,19 +922,50 @@ export class AuctionEngine {
     playerId: string;
     amountCents: number;
     idempotencyKey: string;
-  }): Promise<{ bid: BidDTO; room: RoomStateDTO }> {
+    expectedVersion?: number;
+  }): Promise<{
+    bid: BidDTO;
+    delta: BidAcceptedDeltaDTO;
+    stateVersion: number;
+    room: RoomStateDTO;
+    timing: { serverMs: number; dbMs: number };
+  }> {
     return this.withRoomLock(input.roomId, async () => {
+      const tStart = performance.now();
       const now = Date.now();
-      const warmRoom = this.roomCache.get(input.roomId);
+      let warmRoom = this.roomCache.get(input.roomId);
 
-      // Fast path when roomCache is warm: validate inside serialized roomLock + persist in 1 atomic PostgreSQL CTE roundtrip!
+      // Ensure warm cache is populated if cold (1 load, then 0 DB reads on all subsequent bids)
+      if (!warmRoom) {
+        warmRoom = await this.getRoomStateById(input.roomId);
+      }
+
       if (warmRoom && warmRoom.activeLot && warmRoom.state === 'BIDDING_OPEN') {
         const config = warmRoom.config;
         const lot = warmRoom.activeLot;
+        const currentVer = this.getStateVersion(input.roomId);
         const participant = warmRoom.participants.find((p) => p.id === input.participantId);
 
         if (lot.deadlineEpochMs && now > lot.deadlineEpochMs) {
-          throw new Error('Bid arrived after the authoritative server deadline.');
+          throw Object.assign(new Error('Bid arrived after the authoritative server deadline.'), {
+            code: 'DEADLINE_EXPIRED',
+            stateVersion: currentVer,
+          });
+        }
+
+        // Reject stale bids when another manager bid first (preserve manager's intent rather than auto-jumping)
+        if (typeof input.expectedVersion === 'number' && input.expectedVersion !== currentVer) {
+          const err: any = new Error(
+            lot.highestBidderName
+              ? `Outbid! ${lot.highestBidderClubCode || lot.highestBidderName} placed a bid first.`
+              : 'Auction state updated concurrently. Syncing latest lot state.'
+          );
+          err.code = 'STALE_BID';
+          err.stateVersion = currentVer;
+          if (lot.highestBidderId && lot.recentBids[0]) {
+            err.latestDelta = this.buildBidDelta(input.roomId, currentVer, lot, lot.recentBids[0]);
+          }
+          throw err;
         }
 
         const roomKeys = this.processedIdempKeys.get(input.roomId) ?? new Set<string>();
@@ -822,7 +1020,13 @@ export class AuctionEngine {
         });
 
         if (!validation.valid) {
-          throw new Error(validation.reason || 'Bid rejected.');
+          const err: any = new Error(validation.reason || 'Bid rejected.');
+          err.code = validation.code || 'BID_REJECTED';
+          err.stateVersion = currentVer;
+          if (lot.highestBidderId && lot.recentBids[0]) {
+            err.latestDelta = this.buildBidDelta(input.roomId, currentVer, lot, lot.recentBids[0]);
+          }
+          throw err;
         }
 
         const nextSeq = lot.sequenceNumber + 1;
@@ -838,8 +1042,10 @@ export class AuctionEngine {
         const newExtensions = lot.extensionsUsed + (remainingMs <= antiMs ? 1 : 0);
         const bidId = crypto.randomUUID();
         const createdAt = new Date(writeNow);
+        const hadTempPass = Boolean(participant!.hasTemporaryPass);
 
-        // Single atomic PostgreSQL CTE (1 WAN roundtrip instead of 9 sequential transaction roundtrips)
+        // 1 Single atomic PostgreSQL CTE write (0 prior reads; guaranteed durable before ack)
+        const tDbStart = performance.now();
         const updatedRows = await this.prisma.$queryRaw<Array<{ id: string }>>`
           WITH upd AS (
             UPDATE "AuctionRoom"
@@ -869,6 +1075,7 @@ export class AuctionEngine {
           )
           SELECT "id" FROM ins
         `;
+        const dbMs = Number((performance.now() - tDbStart).toFixed(2));
 
         if (updatedRows.length === 0) {
           this.roomCache.delete(input.roomId);
@@ -903,37 +1110,51 @@ export class AuctionEngine {
         this.scheduleLotTimer(input.roomId, newDeadline - Date.now());
         this.scheduleAITurn(input.roomId);
 
+        const nextVer = this.bumpStateVersion(input.roomId);
+        const updatedLot: ActiveLotDTO = {
+          ...lot,
+          currentBidCents: input.amountCents,
+          highestBidderId: participant!.id,
+          highestBidderName: participant!.displayName,
+          highestBidderClub: participant!.club.name,
+          highestBidderClubCode: participant!.club.shortCode,
+          highestBidderColor: participant!.club.primaryColor,
+          nextMinimumBidCents: nextMinBidCents,
+          deadlineEpochMs: newDeadline,
+          extensionsUsed: newExtensions,
+          sequenceNumber: nextSeq,
+          recentBids: [bidDto, ...lot.recentBids].slice(0, 12),
+        };
+
         const roomState: RoomStateDTO = {
           ...warmRoom,
+          stateVersion: nextVer,
           serverTimeEpochMs: Date.now(),
-          participants: warmRoom.participants.map((p) =>
-            p.id === participant!.id ? { ...p, hasTemporaryPass: false } : p
-          ),
-          activeLot: {
-            ...lot,
-            currentBidCents: input.amountCents,
-            highestBidderId: participant!.id,
-            highestBidderName: participant!.displayName,
-            highestBidderClub: participant!.club.name,
-            highestBidderClubCode: participant!.club.shortCode,
-            highestBidderColor: participant!.club.primaryColor,
-            nextMinimumBidCents: nextMinBidCents,
-            deadlineEpochMs: newDeadline,
-            extensionsUsed: newExtensions,
-            sequenceNumber: nextSeq,
-            recentBids: [bidDto, ...lot.recentBids].slice(0, 12),
-          },
+          participants: hadTempPass
+            ? warmRoom.participants.map((p) =>
+                p.id === participant!.id ? { ...p, hasTemporaryPass: false } : p
+              )
+            : warmRoom.participants,
+          activeLot: updatedLot,
         };
         this.roomCache.set(input.roomId, roomState);
 
+        const delta = this.buildBidDelta(
+          input.roomId,
+          nextVer,
+          updatedLot,
+          bidDto,
+          hadTempPass ? participant!.id : undefined
+        );
+
         if (this.io) {
-          this.io.to(input.roomId).emit('auction:bid_accepted', {
-            bid: bidDto,
-            room: roomState,
-          });
+          this.io.to(input.roomId).emit('auction:bid_accepted', delta);
         }
-        return { bid: bidDto, room: roomState };
+        const serverMs = Number((performance.now() - tStart).toFixed(2));
+        return { bid: bidDto, delta, stateVersion: nextVer, room: roomState, timing: { serverMs, dbMs } };
       }
+
+      const tDbStart = performance.now();
 
       const result = await this.prisma.$transaction(async (tx) => {
         const [room, participant, existingIdemp] = await Promise.all([
@@ -1137,46 +1358,48 @@ export class AuctionEngine {
         };
       }, { maxWait: 10000, timeout: 15000 });
 
+      const dbMs = Number((performance.now() - tDbStart).toFixed(2));
       this.scheduleLotTimer(input.roomId, result.newDeadline - Date.now());
       this.scheduleAITurn(input.roomId);
 
-      // Patch cached RoomStateDTO in memory for sub-millisecond broadcast (avoiding 6 extra DB queries)
+      const nextVer = this.bumpStateVersion(input.roomId);
       let roomState: RoomStateDTO;
       const cached = this.roomCache.get(input.roomId);
       if (cached && cached.activeLot && cached.activeLot.player.id === input.playerId) {
+        const updatedLot: ActiveLotDTO = {
+          ...cached.activeLot,
+          currentBidCents: input.amountCents,
+          highestBidderId: result.participantId,
+          highestBidderName: result.participantName,
+          highestBidderClub: result.club.name,
+          highestBidderClubCode: result.club.shortCode,
+          highestBidderColor: result.club.primaryColor,
+          nextMinimumBidCents: result.nextMinBidCents,
+          deadlineEpochMs: result.newDeadline,
+          extensionsUsed: result.newExtensions,
+          sequenceNumber: result.nextSeq,
+          recentBids: [result.bidDto, ...cached.activeLot.recentBids].slice(0, 12),
+        };
         roomState = {
           ...cached,
+          stateVersion: nextVer,
           serverTimeEpochMs: Date.now(),
           participants: cached.participants.map((p) =>
             p.id === result.participantId ? { ...p, hasTemporaryPass: false } : p
           ),
-          activeLot: {
-            ...cached.activeLot,
-            currentBidCents: input.amountCents,
-            highestBidderId: result.participantId,
-            highestBidderName: result.participantName,
-            highestBidderClub: result.club.name,
-            highestBidderClubCode: result.club.shortCode,
-            highestBidderColor: result.club.primaryColor,
-            nextMinimumBidCents: result.nextMinBidCents,
-            deadlineEpochMs: result.newDeadline,
-            extensionsUsed: result.newExtensions,
-            sequenceNumber: result.nextSeq,
-            recentBids: [result.bidDto, ...cached.activeLot.recentBids].slice(0, 12),
-          },
+          activeLot: updatedLot,
         };
         this.roomCache.set(input.roomId, roomState);
       } else {
         roomState = await this.getRoomStateById(input.roomId);
       }
 
+      const delta = this.buildBidDelta(input.roomId, nextVer, roomState.activeLot!, result.bidDto);
       if (this.io) {
-        this.io.to(input.roomId).emit('auction:bid_accepted', {
-          bid: result.bidDto,
-          room: roomState,
-        });
+        this.io.to(input.roomId).emit('auction:bid_accepted', delta);
       }
-      return { bid: result.bidDto, room: roomState };
+      const serverMs = Number((performance.now() - tStart).toFixed(2));
+      return { bid: result.bidDto, delta, stateVersion: nextVer, room: roomState, timing: { serverMs, dbMs } };
     });
   }
 
@@ -1187,6 +1410,67 @@ export class AuctionEngine {
     mode?: 'TEMPORARY' | 'PERMANENT';
   }): Promise<RoomStateDTO> {
     return this.withRoomLock(input.roomId, async () => {
+      const warm = this.roomCache.get(input.roomId);
+      if (warm && warm.state === 'BIDDING_OPEN' && warm.activeLot?.player.id === input.playerId) {
+        const lot = warm.activeLot;
+        if (lot.highestBidderId === input.participantId) {
+          throw new Error('The current highest bidder cannot withdraw or pass.');
+        }
+        const passType = input.mode ?? warm.config.passMode ?? 'TEMPORARY';
+        await this.prisma.roomParticipant.update({
+          where: { id: input.participantId },
+          data:
+            passType === 'PERMANENT'
+              ? { hasPermanentPass: true, hasTemporaryPass: true }
+              : { hasTemporaryPass: true },
+        });
+
+        const nextParticipants = warm.participants.map((p) =>
+          p.id === input.participantId
+            ? {
+                ...p,
+                hasTemporaryPass: true,
+                hasPermanentPass: passType === 'PERMANENT' ? true : p.hasPermanentPass,
+              }
+            : p
+        );
+        const nextVer = this.bumpStateVersion(input.roomId);
+        const nextRoom: RoomStateDTO = {
+          ...warm,
+          stateVersion: nextVer,
+          serverTimeEpochMs: Date.now(),
+          participants: nextParticipants,
+        };
+        this.roomCache.set(input.roomId, nextRoom);
+
+        const eligibleOthers = nextParticipants.filter(
+          (p) => p.id !== lot.highestBidderId && p.squadCount < warm.config.maxSquadSize
+        );
+        const allOthersPermanentPassed =
+          eligibleOthers.length > 0 && eligibleOthers.every((p) => p.hasPermanentPass);
+        const allPassedWithNoBid =
+          !lot.highestBidderId &&
+          nextParticipants
+            .filter((p) => p.squadCount < warm.config.maxSquadSize)
+            .every((p) => p.hasPermanentPass);
+
+        if ((lot.highestBidderId && warm.config.earlyFinalizeOnAllPass && allOthersPermanentPassed) || allPassedWithNoBid) {
+          const timer = this.activeTimers.get(input.roomId);
+          if (timer) clearTimeout(timer);
+          await this.finalizeLotInternal(input.roomId);
+          return this.roomCache.get(input.roomId) ?? this.getRoomStateById(input.roomId);
+        }
+
+        this.io?.to(input.roomId).emit('room:pass_update', {
+          roomId: input.roomId,
+          stateVersion: nextVer,
+          participantId: input.participantId,
+          hasTemporaryPass: true,
+          hasPermanentPass: passType === 'PERMANENT',
+        });
+        return nextRoom;
+      }
+
       const room = await this.prisma.auctionRoom.findUniqueOrThrow({
         where: { id: input.roomId },
         include: {
@@ -1413,10 +1697,11 @@ export class AuctionEngine {
       let nextIndex = room.activeLotIndex + 1;
       let nextPlayerId: string | null = null;
 
+      const cachedPlayers = this.roomPlayersCache.get(roomId);
       while (nextIndex < queue.length) {
         const candidateId = queue[nextIndex];
         if (!soldPlayerIds.has(candidateId)) {
-          const p = await this.prisma.player.findUnique({ where: { id: candidateId } });
+          const p = cachedPlayers?.get(candidateId) ?? (await this.prisma.player.findUnique({ where: { id: candidateId } }));
           if (p && (config.allowDuplicatePlayers || !soldCanonicalKeys.has(p.canonicalKey))) {
             nextPlayerId = p.id;
             break;
@@ -1962,12 +2247,15 @@ export class AuctionEngine {
       };
     });
 
+    const cachedPlayers = this.roomPlayersCache.get(roomId);
     let activeLot: ActiveLotDTO | null = null;
     if (room.activePlayerId) {
-      const activePlayer = await this.prisma.player.findUnique({ where: { id: room.activePlayerId } });
-      if (activePlayer) {
+      const cachedDto = cachedPlayers?.get(room.activePlayerId);
+      const activePlayer = cachedDto ? null : await this.prisma.player.findUnique({ where: { id: room.activePlayerId } });
+      const activePlayerDto = cachedDto ?? (activePlayer ? toPlayerDTO(activePlayer) : null);
+      if (activePlayerDto) {
         const recentBidRows = await this.prisma.bid.findMany({
-          where: { roomId: room.id, playerId: activePlayer.id },
+          where: { roomId: room.id, playerId: activePlayerDto.id },
           orderBy: { sequenceNumber: 'desc' },
           take: 12,
           include: { participant: true },
@@ -1993,7 +2281,7 @@ export class AuctionEngine {
           : null;
 
         const basePriceCents = this.getEffectiveBasePriceCents(
-          Number(activePlayer.basePriceCents),
+          activePlayerDto.basePriceCents,
           room.activeRoundType as 'MAIN' | 'ACCELERATED',
           config
         );
@@ -2002,7 +2290,7 @@ export class AuctionEngine {
           lotIndex: room.activeLotIndex,
           totalLots: queueIds.length,
           roundType: room.activeRoundType as 'MAIN' | 'ACCELERATED',
-          player: toPlayerDTO(activePlayer),
+          player: activePlayerDto,
           basePriceCents,
           currentBidCents: Number(room.currentBidCents),
           highestBidderId: highestParticipant?.id ?? null,
@@ -2027,13 +2315,20 @@ export class AuctionEngine {
       }
     }
 
-    let upcomingPlayers: ReturnType<typeof toPlayerDTO>[] = [];
+    let upcomingPlayers: PlayerDTO[] = [];
     if (config.showUpcomingPlayers && room.state !== 'AUCTION_COMPLETED') {
       const nextIds = queueIds.slice(room.activeLotIndex + 1, room.activeLotIndex + 6);
       if (nextIds.length > 0) {
-        const rows = await this.prisma.player.findMany({ where: { id: { in: nextIds } } });
-        const byId = new Map(rows.map((r) => [r.id, toPlayerDTO(r)]));
-        upcomingPlayers = nextIds.map((id) => byId.get(id)).filter((x): x is NonNullable<typeof x> => Boolean(x));
+        if (cachedPlayers) {
+          upcomingPlayers = nextIds
+            .map((id) => cachedPlayers.get(id))
+            .filter((x): x is PlayerDTO => Boolean(x));
+        }
+        if (upcomingPlayers.length < nextIds.length) {
+          const rows = await this.prisma.player.findMany({ where: { id: { in: nextIds } } });
+          const byId = new Map(rows.map((r) => [r.id, toPlayerDTO(r)]));
+          upcomingPlayers = nextIds.map((id) => byId.get(id)).filter((x): x is NonNullable<typeof x> => Boolean(x));
+        }
       }
     }
 
@@ -2080,9 +2375,15 @@ export class AuctionEngine {
           )
         : null;
 
+    this.roomCodeToId.set(room.code, room.id);
+    this.roomQueueIdsCache.set(room.id, queueIds);
+    for (const p of room.participants) {
+      this.tokenToAuthCache.set(p.sessionToken, { roomId: room.id, participantId: p.id });
+    }
     const dto: RoomStateDTO = {
       id: room.id,
       code: room.code,
+      stateVersion: this.getStateVersion(roomId),
       state: room.state as AuctionState,
       previousStateBeforePause: (room.previousStateBeforePause as AuctionState) ?? null,
       config,

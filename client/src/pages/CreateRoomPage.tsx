@@ -53,7 +53,7 @@ export function CreateRoomPage() {
   const [fixedIncrementMillions, setFixedIncrementMillions] = useState(1);
   const [minSquadSize, setMinSquadSize] = useState(15);
   const [maxSquadSize, setMaxSquadSize] = useState(23);
-  const [minAcqMillions, setMinAcqMillions] = useState(1);
+  const [minAcqMillions, setMinAcqMillions] = useState(2);
 
   // Step 3 Pool filters
   const [versionFilter, setVersionFilter] = useState<'PRIME' | 'CURRENT' | 'LEGEND' | 'ALL'>('PRIME');
@@ -701,6 +701,11 @@ export function CreateRoomPage() {
               </div>
             </div>
 
+            <div className="rounded-xl bg-[#17212D] border border-white/10 p-3 text-xs text-[#94A3B8]">
+              Category Base Pricing: <strong className="text-[#FFD700]">ICON / Legend & STAR (84+ / Prime): $5M</strong> ·{' '}
+              <strong className="text-[#00E676]">Normal (&lt;84 OVR): $2M</strong> · Increments:{' '}
+              <strong className="text-[#F8FAFC]">+$250K, +$500K, +$750K, +$1M, +$2M</strong>
+            </div>
             {poolCheck && (
               <div
                 className={`rounded-xl border p-4 ${

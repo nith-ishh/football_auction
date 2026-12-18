@@ -412,6 +412,22 @@ describe('Server-Authoritative Multiplayer Auction Engine', () => {
       expect(successes).toHaveLength(1);
       expect(failures).toHaveLength(1);
 
+      // 4b. Stale expectedVersion bid must be rejected rather than silently auto-increasing
+      const staleVersionRes: any = await new Promise((r) =>
+        (res1.ok ? c2.socket : c1.socket).emit(
+          'auction:bid',
+          {
+            playerId: activeLot.player.id,
+            amountCents: bidAmount + FIXED_BID_INCREMENTS[0].amountCents,
+            idempotencyKey: 'stale-ver-check',
+            expectedVersion: 0,
+          },
+          r
+        )
+      );
+      expect(staleVersionRes.ok).toBe(false);
+      expect(staleVersionRes.code).toBe('STALE_BID');
+
       // 5. Idempotency key prevents duplicate charge
       const winningClient = res1.ok ? c1.socket : c2.socket;
       const dupBid: any = await new Promise((r) =>

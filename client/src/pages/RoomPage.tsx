@@ -23,12 +23,14 @@ import {
   Ban,
 } from 'lucide-react';
 import {
+  BidAcceptedDeltaDTO,
   CLUB_PRESETS,
   ClubPreset,
   FIXED_BID_INCREMENTS,
   PlayerDTO,
   PositionGroup,
   RoomStateDTO,
+  resolveClubCrestUrl,
 } from '@faa/shared';
 import { apiFetch, getPublicFrontendOrigin, getSocketBaseUrl, isLocalOrigin } from '../lib/api';
 import { useApp } from '../context/AppContext';
@@ -36,9 +38,12 @@ import { ClubBadge } from '../components/ClubBadge';
 import { ClubSquadDrawer } from '../components/ClubSquadDrawer';
 import { MoneyDisplay } from '../components/MoneyDisplay';
 import { PlayerCard } from '../components/PlayerCard';
+import { PlayerAvatar } from '../components/PlayerAvatar';
+import { AuctionCountdownTimer, CompactCountdownText } from '../components/AuctionCountdownTimer';
 import { SquadAndFormationPanel } from '../components/SquadAndFormationPanel';
 import { FinalResultsDashboard } from '../components/FinalResultsDashboard';
 import { soundManager } from '../utils/sound';
+import { preloadImages } from '../utils/preload';
 
 export function RoomPage() {
   const { code = '' } = useParams<{ code: string }>();
@@ -70,7 +75,6 @@ export function RoomPage() {
   const [mainTab, setMainTab] = useState<'ARENA' | 'SQUAD'>('ARENA');
   const [rightTab, setRightTab] = useState<'BIDS' | 'MY_SQUAD' | 'UPCOMING' | 'CHAT' | 'FX'>('BIDS');
   const [serverOffsetMs, setServerOffsetMs] = useState(0);
-  const [nowMs, setNowMs] = useState(Date.now());
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Live chat & Squad Inspector state
@@ -80,7 +84,8 @@ export function RoomPage() {
   // Sale overlay state
   const [saleBanner, setSaleBanner] = useState<{
     status: 'SOLD' | 'UNSOLD';
-    playerName: string;
+    player: PlayerDTO;
+    club?: ClubPreset;
     clubName?: string;
     priceCents?: number;
   } | null>(null);
@@ -89,20 +94,16 @@ export function RoomPage() {
   const [unsoldPlayers, setUnsoldPlayers] = useState<PlayerDTO[]>([]);
   const [hostTimerInput, setHostTimerInput] = useState(15);
   const [confirmEnd, setConfirmEnd] = useState(false);
-  const [biddingPending, setBiddingPending] = useState(false);
+  const [pendingBid, setPendingBid] = useState<{
+    requestId: string;
+    amountCents: number;
+    label: string;
+  } | null>(null);
 
   const socketRef = useRef<Socket | null>(null);
-  const lastTickSecRef = useRef<number | null>(null);
   const isMutedRef = useRef(isMuted);
   isMutedRef.current = isMuted;
-
-  // Synchronized countdown ticker (50ms granularity)
-  useEffect(() => {
-    const t = setInterval(() => {
-      setNowMs(Date.now());
-    }, 80);
-    return () => clearInterval(t);
-  }, []);
+  const biddingPending = pendingBid !== null;
 
   // Load room & connect Socket.IO
   useEffect(() => {
@@ -159,24 +160,125 @@ export function RoomPage() {
       if (!active) return;
       setRoom(nextRoom);
       setServerOffsetMs(nextRoom.serverTimeEpochMs - Date.now());
-      setBiddingPending(false);
+      setPendingBid(null);
     });
 
-    socket.on('auction:bid_accepted', (payload: { bid: any; room: RoomStateDTO }) => {
+    const applyBidDelta = (prev: RoomStateDTO | null, delta: BidAcceptedDeltaDTO): RoomStateDTO | null => {
+      if (!prev || !prev.activeLot || prev.activeLot.player.id !== delta.playerId) {
+        return prev;
+      }
+      if (
+        prev.stateVersion !== undefined &&
+        delta.stateVersion > prev.stateVersion + 1
+      ) {
+        socket.emit('room:sync', {}, (res: any) => {
+          if (active && res?.ok && res.room) {
+            setRoom(res.room);
+            setServerOffsetMs(res.room.serverTimeEpochMs - Date.now());
+          }
+        });
+      }
+      const alreadyHasBid = prev.activeLot.recentBids.some((b) => b.id === delta.bid.id);
+      return {
+        ...prev,
+        stateVersion: delta.stateVersion,
+        serverTimeEpochMs: delta.serverTimeEpochMs,
+        participants: delta.clearedTemporaryPassParticipantId
+          ? prev.participants.map((p) =>
+              p.id === delta.clearedTemporaryPassParticipantId
+                ? { ...p, hasTemporaryPass: false }
+                : p
+            )
+          : prev.participants,
+        activeLot: {
+          ...prev.activeLot,
+          currentBidCents: delta.currentBidCents,
+          highestBidderId: delta.highestBidderId,
+          highestBidderName: delta.highestBidderName,
+          highestBidderClub: delta.highestBidderClub,
+          highestBidderClubCode: delta.highestBidderClubCode,
+          highestBidderColor: delta.highestBidderColor,
+          nextMinimumBidCents: delta.nextMinimumBidCents,
+          deadlineEpochMs: delta.deadlineEpochMs,
+          extensionsUsed: delta.extensionsUsed,
+          sequenceNumber: delta.sequenceNumber,
+          recentBids: alreadyHasBid
+            ? prev.activeLot.recentBids
+            : [delta.bid, ...prev.activeLot.recentBids].slice(0, 12),
+        },
+      };
+    };
+
+    socket.on('auction:bid_accepted', (payload: BidAcceptedDeltaDTO | { bid: any; room: RoomStateDTO }) => {
       if (!active) return;
-      setRoom(payload.room);
-      setServerOffsetMs(payload.room.serverTimeEpochMs - Date.now());
-      setBiddingPending(false);
+      if ('room' in payload && payload.room) {
+        setRoom(payload.room);
+        setServerOffsetMs(payload.room.serverTimeEpochMs - Date.now());
+      } else {
+        const delta = payload as BidAcceptedDeltaDTO;
+        setRoom((prev) => applyBidDelta(prev, delta));
+        setServerOffsetMs(delta.serverTimeEpochMs - Date.now());
+      }
+      setPendingBid(null);
       soundManager.playBid(isMutedRef.current);
     });
+
+    socket.on(
+      'room:pass_update',
+      (payload: {
+        stateVersion: number;
+        participantId: string;
+        hasTemporaryPass: boolean;
+        hasPermanentPass: boolean;
+      }) => {
+        if (!active) return;
+        setRoom((prev) =>
+          prev
+            ? {
+                ...prev,
+                stateVersion: payload.stateVersion,
+                participants: prev.participants.map((p) =>
+                  p.id === payload.participantId
+                    ? {
+                        ...p,
+                        hasTemporaryPass: payload.hasTemporaryPass,
+                        hasPermanentPass: payload.hasPermanentPass,
+                      }
+                    : p
+                ),
+              }
+            : prev
+        );
+      }
+    );
+
+    socket.on(
+      'room:participant_status',
+      (payload: { stateVersion: number; participantId: string; isConnected: boolean }) => {
+        if (!active) return;
+        setRoom((prev) =>
+          prev
+            ? {
+                ...prev,
+                stateVersion: payload.stateVersion,
+                participants: prev.participants.map((p) =>
+                  p.id === payload.participantId ? { ...p, isConnected: payload.isConnected } : p
+                ),
+              }
+            : prev
+        );
+      }
+    );
 
     socket.on('auction:sold', (payload: { outcome: any; room: RoomStateDTO }) => {
       if (!active) return;
       setRoom(payload.room);
-      soundManager.playGavelSold(isMuted);
+      setPendingBid(null);
+      soundManager.playGavelSold(isMutedRef.current);
       setSaleBanner({
         status: 'SOLD',
-        playerName: payload.outcome.player.displayName,
+        player: payload.outcome.player,
+        club: payload.outcome.winnerClub,
         clubName: payload.outcome.winnerClub?.name,
         priceCents: payload.outcome.priceCents,
       });
@@ -186,10 +288,11 @@ export function RoomPage() {
     socket.on('auction:unsold', (payload: { outcome: any; room: RoomStateDTO }) => {
       if (!active) return;
       setRoom(payload.room);
-      soundManager.playUnsold(isMuted);
+      setPendingBid(null);
+      soundManager.playUnsold(isMutedRef.current);
       setSaleBanner({
         status: 'UNSOLD',
-        playerName: payload.outcome.player.displayName,
+        player: payload.outcome.player,
       });
       setTimeout(() => setSaleBanner(null), 2200);
     });
@@ -224,44 +327,18 @@ export function RoomPage() {
     [room, myParticipantId]
   );
 
-  const isHost = Boolean(me && room && room.hostParticipantId === me.id);
-
-  // Synchronized remaining seconds
-  const timeInfo = useMemo(() => {
-    if (!room?.activeLot) return { remainingSec: 0, totalSec: room?.config.timerSeconds ?? 15, pct: 0 };
-    const totalSec =
-      room.activeLot.roundType === 'ACCELERATED'
-        ? room.config.acceleratedTimerSeconds
-        : room.config.timerSeconds;
-    if (room.state === 'PAUSED' && room.activeLot.remainingMsWhenPaused !== null) {
-      const rem = Math.max(0, room.activeLot.remainingMsWhenPaused / 1000);
-      return { remainingSec: rem, totalSec, pct: Math.min(100, (rem / totalSec) * 100) };
-    }
-    if (!room.activeLot.deadlineEpochMs || room.state !== 'BIDDING_OPEN') {
-      return { remainingSec: totalSec, totalSec, pct: 100 };
-    }
-    const syncedNow = nowMs + serverOffsetMs;
-    const remMs = Math.max(0, room.activeLot.deadlineEpochMs - syncedNow);
-    const remSec = remMs / 1000;
-    return {
-      remainingSec: remSec,
-      totalSec,
-      pct: Math.min(100, (remSec / totalSec) * 100),
-    };
-  }, [room, nowMs, serverOffsetMs]);
-
-  // Final 5 second tick sound
+  // Preload active player photo, next 5 upcoming player photos, and all participating club crests
   useEffect(() => {
-    if (room?.state !== 'BIDDING_OPEN') {
-      lastTickSecRef.current = null;
-      return;
-    }
-    const whole = Math.ceil(timeInfo.remainingSec);
-    if (whole > 0 && whole <= 5 && lastTickSecRef.current !== whole) {
-      lastTickSecRef.current = whole;
-      soundManager.playTick(isMuted);
-    }
-  }, [timeInfo.remainingSec, room?.state, isMuted]);
+    if (!room) return;
+    const urls: Array<string | null | undefined> = [
+      room.activeLot?.player.photoUrl,
+      ...(room.upcomingPlayers?.map((p) => p.photoUrl) || []),
+      ...room.participants.map((p) => resolveClubCrestUrl(p.club.name, p.club)),
+    ];
+    preloadImages(urls);
+  }, [room?.activeLot?.player.id, room?.upcomingPlayers, room?.participants]);
+
+  const isHost = Boolean(me && room && room.hostParticipantId === me.id);
 
   const emitAction = (event: string, payload: any = {}) => {
     setActionMsg(null);
@@ -272,21 +349,52 @@ export function RoomPage() {
     });
   };
 
-  const handlePlaceBid = (amountCents: number) => {
-    if (!room?.activeLot || biddingPending) return;
+  const handlePlaceBid = (amountCents: number, label = 'Bid') => {
+    if (!room?.activeLot || pendingBid) return;
+    const requestId = `${myParticipantId}-${room.activeLot.player.id}-${room.activeLot.sequenceNumber}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setActionMsg(null);
-    setBiddingPending(true);
+    // Immediate local visual feedback (<5ms)
+    setPendingBid({ requestId, amountCents, label });
     socketRef.current?.emit(
       'auction:bid',
       {
         playerId: room.activeLot.player.id,
         amountCents,
-        idempotencyKey: `${myParticipantId}-${room.activeLot.player.id}-${room.activeLot.sequenceNumber}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        idempotencyKey: requestId,
+        expectedVersion: room.stateVersion,
       },
       (ack: any) => {
-        setBiddingPending(false);
+        setPendingBid(null);
         if (ack && !ack.ok) {
           setActionMsg(ack.error || 'Bid rejected');
+          if (ack.delta) {
+            const delta: BidAcceptedDeltaDTO = ack.delta;
+            setRoom((prev) =>
+              prev && prev.activeLot && prev.activeLot.player.id === delta.playerId
+                ? {
+                    ...prev,
+                    stateVersion: delta.stateVersion,
+                    serverTimeEpochMs: delta.serverTimeEpochMs,
+                    activeLot: {
+                      ...prev.activeLot,
+                      currentBidCents: delta.currentBidCents,
+                      highestBidderId: delta.highestBidderId,
+                      highestBidderName: delta.highestBidderName,
+                      highestBidderClub: delta.highestBidderClub,
+                      highestBidderClubCode: delta.highestBidderClubCode,
+                      highestBidderColor: delta.highestBidderColor,
+                      nextMinimumBidCents: delta.nextMinimumBidCents,
+                      deadlineEpochMs: delta.deadlineEpochMs,
+                      extensionsUsed: delta.extensionsUsed,
+                      sequenceNumber: delta.sequenceNumber,
+                      recentBids: prev.activeLot.recentBids.some((b) => b.id === delta.bid.id)
+                        ? prev.activeLot.recentBids
+                        : [delta.bid, ...prev.activeLot.recentBids].slice(0, 12),
+                    },
+                  }
+                : prev
+            );
+          }
         }
       }
     );
@@ -665,7 +773,11 @@ export function RoomPage() {
   // LIVE AUCTION DASHBOARD (Section 5)
   const lot = room.activeLot;
   const isBiddingOpen = room.state === 'BIDDING_OPEN';
-  const isFinal5 = isBiddingOpen && timeInfo.remainingSec <= 5;
+  const totalLotSeconds = lot
+    ? lot.roundType === 'ACCELERATED'
+      ? room.config.acceleratedTimerSeconds
+      : room.config.timerSeconds
+    : room.config.timerSeconds;
   const canBid =
     Boolean(me) &&
     isBiddingOpen &&
@@ -674,6 +786,9 @@ export function RoomPage() {
     !me!.hasPermanentPass &&
     me!.squadCount < room.config.maxSquadSize &&
     lot!.nextMinimumBidCents <= me!.maxAllowedBidCents;
+  const leadingParticipant = lot?.highestBidderId
+    ? room.participants.find((p) => p.id === lot.highestBidderId) ?? null
+    : null;
 
   const currentBaseOrBidCents = lot
     ? lot.highestBidderId
@@ -1013,8 +1128,14 @@ export function RoomPage() {
                     >
                       {saleBanner.status}
                     </div>
-                    <div className="mt-4 font-display text-2xl font-bold text-[#F8FAFC]">
-                      {saleBanner.playerName}
+                    <div className="mt-4 flex items-center gap-3">
+                      <PlayerAvatar player={saleBanner.player} size="md" rounded="full" />
+                      {saleBanner.status === 'SOLD' && saleBanner.club && (
+                        <ClubBadge club={saleBanner.club} size="md" />
+                      )}
+                    </div>
+                    <div className="mt-3 font-display text-2xl font-bold text-[#F8FAFC]">
+                      {saleBanner.player.displayName}
                     </div>
                     {saleBanner.status === 'SOLD' && saleBanner.clubName && (
                       <div className="mt-1 text-sm text-[#FFD700]">
@@ -1049,14 +1170,17 @@ export function RoomPage() {
                         key={p.id}
                         className="flex items-center justify-between rounded-xl border border-white/10 bg-[#17212D] px-3 py-2.5 text-xs"
                       >
-                        <div>
-                          <span className="font-display text-base font-extrabold text-[#FFD700] mr-2">
-                            {p.ovr}
-                          </span>
-                          <span className="font-bold text-[#F8FAFC]">{p.displayName}</span>
-                          <span className="ml-2 text-[#94A3B8]">
-                            {p.primaryPosition} · {p.club}
-                          </span>
+                        <div className="flex items-center gap-2.5">
+                          <PlayerAvatar player={p} size="xs" />
+                          <div>
+                            <span className="font-display text-base font-extrabold text-[#FFD700] mr-2">
+                              {p.ovr}
+                            </span>
+                            <span className="font-bold text-[#F8FAFC]">{p.displayName}</span>
+                            <span className="ml-2 text-[#94A3B8]">
+                              {p.primaryPosition} · {p.club}
+                            </span>
+                          </div>
                         </div>
                         <button
                           type="button"
@@ -1084,7 +1208,8 @@ export function RoomPage() {
                         secondaryClassName="text-xs text-[#94A3B8]"
                       />
                       {lot.highestBidderClub ? (
-                        <div className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-[#FFD700]">
+                        <div className="mt-1 flex items-center gap-2 text-xs font-semibold text-[#FFD700]">
+                          {leadingParticipant && <ClubBadge club={leadingParticipant.club} size="xs" />}
                           <span>Leading: {lot.highestBidderClub}</span>
                           <span className="text-[#94A3B8]">({lot.highestBidderName})</span>
                         </div>
@@ -1093,57 +1218,21 @@ export function RoomPage() {
                       )}
                     </div>
 
-                    {/* Circular Countdown Timer */}
-                    <div className="relative flex h-20 w-20 shrink-0 items-center justify-center">
-                      <svg className="h-20 w-20 -rotate-90" viewBox="0 0 80 80">
-                        <circle
-                          cx="40"
-                          cy="40"
-                          r="34"
-                          stroke="rgba(255,255,255,0.1)"
-                          strokeWidth="6"
-                          fill="none"
-                        />
-                        <circle
-                          cx="40"
-                          cy="40"
-                          r="34"
-                          stroke={isFinal5 ? '#EF4444' : '#00E676'}
-                          strokeWidth="6"
-                          strokeLinecap="round"
-                          fill="none"
-                          strokeDasharray={2 * Math.PI * 34}
-                          strokeDashoffset={
-                            2 * Math.PI * 34 * (1 - Math.max(0, Math.min(1, timeInfo.pct / 100)))
-                          }
-                          className="transition-all duration-100"
-                        />
-                      </svg>
-                      <div className="absolute text-center">
-                        <div
-                          className={`font-display text-2xl font-extrabold tabular-nums leading-none ${
-                            isFinal5 ? 'text-[#EF4444]' : 'text-[#F8FAFC]'
-                          }`}
-                        >
-                          {room.state === 'PLAYER_REVEAL'
-                            ? 'WAIT'
-                            : room.state === 'PAUSED'
-                              ? 'PAUSE'
-                              : `${Math.ceil(timeInfo.remainingSec)}s`}
-                        </div>
-                        {lot.extensionsUsed > 0 && (
-                          <div className="text-[9px] font-bold text-[#FFD700]">
-                            +{lot.extensionsUsed} EXT
-                          </div>
-                        )}
-                      </div>
-                    </div>
+                    <AuctionCountdownTimer
+                      state={room.state}
+                      deadlineEpochMs={lot.deadlineEpochMs}
+                      remainingMsWhenPaused={lot.remainingMsWhenPaused}
+                      totalSec={totalLotSeconds}
+                      extensionsUsed={lot.extensionsUsed}
+                      serverOffsetMs={serverOffsetMs}
+                      isMuted={isMuted}
+                    />
                   </div>
 
                   {/* Player Card + Scouting Metadata */}
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
                     <div className="sm:col-span-6 flex justify-center">
-                      <PlayerCard player={lot.player} size="hero" />
+                      <PlayerCard player={lot.player} size="hero" priority />
                     </div>
                     <div className="sm:col-span-6 space-y-2.5 text-xs">
                       <div className="rounded-xl border border-white/10 bg-[#17212D] p-3 space-y-1.5">
@@ -1233,13 +1322,13 @@ export function RoomPage() {
                         <button
                           type="button"
                           disabled={!canBid || biddingPending}
-                          onClick={() => handlePlaceBid(lot.basePriceCents)}
-                          className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#00E676] py-3 font-display text-xl font-extrabold uppercase text-[#080D14] hover:brightness-110 disabled:opacity-40 cursor-pointer"
+                          onClick={() => handlePlaceBid(lot.basePriceCents, 'Base Price')}
+                          className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#00E676] py-3 font-display text-xl font-extrabold uppercase text-[#080D14] hover:brightness-110 active:scale-[0.99] disabled:opacity-40 cursor-pointer transition"
                         >
                           <Gavel className="h-5 w-5" />
                           <span>
-                            {biddingPending ? 'Placing Bid...' : 'Bid Base Price'}{' '}
-                            {!biddingPending && (
+                            {pendingBid?.label === 'Base Price' ? 'Submitting Opening Bid...' : 'Bid Base Price'}{' '}
+                            {pendingBid?.label !== 'Base Price' && (
                               <MoneyDisplay
                                 cents={lot.basePriceCents}
                                 rateOverride={room.exchangeRate.rate}
@@ -1251,11 +1340,13 @@ export function RoomPage() {
                         </button>
                       )}
 
-                      {/* Six Predefined Bid Increment Buttons: +$250K, +$500K, +$750K, +$1M, +$2M, +$5M */}
-                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                      {/* Five Predefined Bid Increment Buttons: +$250K, +$500K, +$750K, +$1M, +$2M */}
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                         {FIXED_BID_INCREMENTS.map((inc) => {
                           const targetCents = currentBaseOrBidCents + inc.amountCents;
+                          const isThisPending = pendingBid?.label === inc.label;
                           const affordable =
+                            Boolean(lot.highestBidderId) &&
                             isBiddingOpen &&
                             lot.highestBidderId !== me.id &&
                             !me.hasPermanentPass &&
@@ -1266,15 +1357,17 @@ export function RoomPage() {
                               key={inc.label}
                               type="button"
                               disabled={!affordable || biddingPending}
-                              onClick={() => handlePlaceBid(targetCents)}
-                              className={`flex flex-col items-center justify-center rounded-xl border px-2 py-2.5 transition ${
-                                affordable && !biddingPending
-                                  ? 'border-[#00E676]/50 bg-[#00E676]/15 text-[#F8FAFC] hover:bg-[#00E676] hover:text-[#080D14] cursor-pointer'
-                                  : 'border-white/10 bg-[#111827] text-[#94A3B8]/50 opacity-45 cursor-not-allowed'
+                              onClick={() => handlePlaceBid(targetCents, inc.label)}
+                              className={`flex flex-col items-center justify-center rounded-xl border px-2 py-2.5 transition active:scale-[0.97] ${
+                                isThisPending
+                                  ? 'border-[#FFD700] bg-[#FFD700] text-[#080D14]'
+                                  : affordable && !biddingPending
+                                    ? 'border-[#00E676]/50 bg-[#00E676]/15 text-[#F8FAFC] hover:bg-[#00E676] hover:text-[#080D14] cursor-pointer'
+                                    : 'border-white/10 bg-[#111827] text-[#94A3B8]/50 opacity-45 cursor-not-allowed'
                               }`}
                             >
                               <span className="font-display text-base font-extrabold leading-none">
-                                {inc.label}
+                                {isThisPending ? 'Bidding...' : inc.label}
                               </span>
                               <MoneyDisplay
                                 cents={targetCents}
@@ -1407,23 +1500,29 @@ export function RoomPage() {
                     </div>
                     {lot && lot.recentBids.length > 0 ? (
                       <div className="space-y-1.5">
-                        {lot.recentBids.map((b) => (
-                          <div
-                            key={b.id}
-                            className="flex items-center justify-between rounded-lg bg-[#17212D] px-3 py-2"
-                          >
-                            <span>
-                              <strong className="text-[#F8FAFC]">{b.clubShortCode}</strong> ·{' '}
-                              <span className="text-[#94A3B8]">{b.participantName}</span>
-                            </span>
-                            <MoneyDisplay
-                              cents={b.amountCents}
-                              rateOverride={room.exchangeRate.rate}
-                              inline
-                              className="font-bold text-[#00E676]"
-                            />
-                          </div>
-                        ))}
+                        {lot.recentBids.map((b) => {
+                          const bidderParticipant = room.participants.find((p) => p.id === b.participantId);
+                          return (
+                            <div
+                              key={b.id}
+                              className="flex items-center justify-between rounded-lg bg-[#17212D] px-3 py-2"
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                {bidderParticipant && <ClubBadge club={bidderParticipant.club} size="xs" />}
+                                <span className="truncate">
+                                  <strong className="text-[#F8FAFC]">{b.clubShortCode}</strong> ·{' '}
+                                  <span className="text-[#94A3B8]">{b.participantName}</span>
+                                </span>
+                              </span>
+                              <MoneyDisplay
+                                cents={b.amountCents}
+                                rateOverride={room.exchangeRate.rate}
+                                inline
+                                className="font-bold text-[#00E676] shrink-0"
+                              />
+                            </div>
+                          );
+                        })}
                       </div>
                     ) : (
                       <div className="text-[#94A3B8]">No bids placed on this lot yet.</div>
@@ -1435,23 +1534,29 @@ export function RoomPage() {
                       Recent Completed Transfers
                     </div>
                     <div className="space-y-1.5">
-                      {room.recentSales.slice(0, 8).map((s) => (
-                        <div
-                          key={`${s.playerId}-${s.soldAt}`}
-                          className="flex items-center justify-between rounded-lg bg-[#080D14] px-3 py-2"
-                        >
-                          <span className="truncate max-w-[60%]">
-                            <strong className="text-[#FFD700]">{s.ovr}</strong> {s.playerName} →{' '}
-                            <span className="text-[#94A3B8]">{s.buyerClub}</span>
-                          </span>
-                          <MoneyDisplay
-                            cents={s.priceCents}
-                            rateOverride={room.exchangeRate.rate}
-                            inline
-                            className="font-bold text-[#00E676]"
-                          />
-                        </div>
-                      ))}
+                      {room.recentSales.slice(0, 8).map((s) => {
+                        const buyer = room.participants.find((p) => p.id === s.buyerParticipantId);
+                        return (
+                          <div
+                            key={`${s.playerId}-${s.soldAt}`}
+                            className="flex items-center justify-between gap-2 rounded-lg bg-[#080D14] px-3 py-2"
+                          >
+                            <span className="flex items-center gap-1.5 truncate max-w-[65%]">
+                              {buyer && <ClubBadge club={buyer.club} size="xs" />}
+                              <span className="truncate">
+                                <strong className="text-[#FFD700]">{s.ovr}</strong> {s.playerName} →{' '}
+                                <span className="text-[#94A3B8]">{s.buyerClub}</span>
+                              </span>
+                            </span>
+                            <MoneyDisplay
+                              cents={s.priceCents}
+                              rateOverride={room.exchangeRate.rate}
+                              inline
+                              className="font-bold text-[#00E676] shrink-0"
+                            />
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>
@@ -1465,18 +1570,21 @@ export function RoomPage() {
                     me.squad.map((s) => (
                       <div
                         key={s.acquisitionId}
-                        className="flex items-center justify-between rounded-lg bg-[#17212D] px-3 py-2"
+                        className="flex items-center justify-between gap-2 rounded-lg bg-[#17212D] px-3 py-2"
                       >
-                        <div>
-                          <span className="font-bold text-[#FFD700] mr-2">{s.player.ovr}</span>
-                          <span className="font-semibold text-[#F8FAFC]">{s.player.displayName}</span>
-                          <span className="ml-1.5 text-[#94A3B8]">{s.player.primaryPosition}</span>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <PlayerAvatar player={s.player} size="xs" />
+                          <div className="truncate">
+                            <span className="font-bold text-[#FFD700] mr-1.5">{s.player.ovr}</span>
+                            <span className="font-semibold text-[#F8FAFC]">{s.player.displayName}</span>
+                            <span className="ml-1.5 text-[#94A3B8]">{s.player.primaryPosition}</span>
+                          </div>
                         </div>
                         <MoneyDisplay
                           cents={s.purchasePriceCents}
                           rateOverride={room.exchangeRate.rate}
                           inline
-                          className="font-bold text-[#00E676]"
+                          className="font-bold text-[#00E676] shrink-0"
                         />
                       </div>
                     ))
@@ -1500,13 +1608,6 @@ export function RoomPage() {
                             : p.positionGroup === 'MID'
                               ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
                               : 'bg-rose-500/20 text-rose-300 border-rose-500/40';
-                      const initials = p.name
-                        .split(' ')
-                        .filter(Boolean)
-                        .slice(0, 2)
-                        .map((s) => s[0])
-                        .join('')
-                        .toUpperCase();
                       return (
                         <motion.div
                           key={p.id}
@@ -1516,18 +1617,7 @@ export function RoomPage() {
                           className="flex items-center justify-between gap-2.5 rounded-xl border border-white/5 bg-[#17212D] p-2.5"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
-                            {p.photoUrl ? (
-                              <img
-                                src={p.photoUrl}
-                                alt={p.name}
-                                loading="lazy"
-                                className="h-9 w-9 rounded-lg object-cover border border-white/15 shrink-0"
-                              />
-                            ) : (
-                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-[#080D14] font-display text-xs font-extrabold text-[#FFD700]">
-                                {initials}
-                              </div>
-                            )}
+                            <PlayerAvatar player={p} size="sm" priority />
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5">
                                 <span className="font-display text-base font-extrabold text-[#FFD700] tabular-nums">
@@ -1630,9 +1720,13 @@ export function RoomPage() {
           <div className="flex items-center justify-between gap-2 text-xs">
             <div className="min-w-0 truncate">
               <strong className="text-[#F8FAFC]">{lot.player.name}</strong> ·{' '}
-              <span className={isFinal5 ? 'text-[#EF4444] font-bold' : 'text-[#00E676] font-bold'}>
-                {Math.ceil(timeInfo.remainingSec)}s
-              </span>
+              <CompactCountdownText
+                state={room.state}
+                deadlineEpochMs={lot.deadlineEpochMs}
+                remainingMsWhenPaused={lot.remainingMsWhenPaused}
+                totalSec={totalLotSeconds}
+                serverOffsetMs={serverOffsetMs}
+              />
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <MoneyDisplay
@@ -1655,19 +1749,22 @@ export function RoomPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-5 gap-1.5">
             {!lot.highestBidderId ? (
               <button
                 type="button"
                 disabled={!canBid || biddingPending}
-                onClick={() => handlePlaceBid(lot.basePriceCents)}
-                className="col-span-3 rounded-lg bg-[#00E676] py-2 font-display text-sm font-extrabold uppercase text-[#080D14] disabled:opacity-40"
+                onClick={() => handlePlaceBid(lot.basePriceCents, 'Base Price')}
+                className="col-span-5 rounded-lg bg-[#00E676] py-2 font-display text-sm font-extrabold uppercase text-[#080D14] disabled:opacity-40"
               >
-                {biddingPending ? 'Bidding...' : `Place Bid (${(lot.basePriceCents / 100_000_000).toFixed(2).replace(/\.00$/, '')}M)`}
+                {pendingBid?.label === 'Base Price'
+                  ? 'Bidding...'
+                  : `Place Bid ($${(lot.basePriceCents / 100_000_000).toFixed(2).replace(/\.00$/, '')}M)`}
               </button>
             ) : (
               FIXED_BID_INCREMENTS.map((inc) => {
                 const targetCents = currentBaseOrBidCents + inc.amountCents;
+                const isThisPending = pendingBid?.label === inc.label;
                 const affordable =
                   isBiddingOpen &&
                   lot.highestBidderId !== me.id &&
@@ -1679,10 +1776,14 @@ export function RoomPage() {
                     key={inc.label}
                     type="button"
                     disabled={!affordable || biddingPending}
-                    onClick={() => handlePlaceBid(targetCents)}
-                    className="rounded-lg bg-[#00E676] py-1.5 font-display text-xs font-extrabold text-[#080D14] disabled:bg-[#17212D] disabled:text-[#94A3B8]/40"
+                    onClick={() => handlePlaceBid(targetCents, inc.label)}
+                    className={`rounded-lg py-1.5 font-display text-xs font-extrabold transition ${
+                      isThisPending
+                        ? 'bg-[#FFD700] text-[#080D14]'
+                        : 'bg-[#00E676] text-[#080D14] disabled:bg-[#17212D] disabled:text-[#94A3B8]/40'
+                    }`}
                   >
-                    {inc.label}
+                    {isThisPending ? '...' : inc.label}
                   </button>
                 );
               })
@@ -1697,12 +1798,12 @@ export function RoomPage() {
           room={room}
           initialParticipantId={inspectedClubId}
           myParticipant={me}
-          remainingSec={timeInfo.remainingSec}
+          serverOffsetMs={serverOffsetMs}
           isBiddingOpen={isBiddingOpen}
           canBidMin={canBid}
           biddingPending={biddingPending}
           onQuickBidMin={() => {
-            if (lot) handlePlaceBid(lot.nextMinimumBidCents);
+            if (lot) handlePlaceBid(lot.nextMinimumBidCents, 'Quick Bid');
           }}
           onClose={() => setInspectedClubId(null)}
         />

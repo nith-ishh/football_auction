@@ -19,12 +19,14 @@ import {
 } from '@faa/shared';
 import { ClubBadge } from './ClubBadge';
 import { MoneyDisplay } from './MoneyDisplay';
+import { PlayerAvatar } from './PlayerAvatar';
+import { CompactCountdownText } from './AuctionCountdownTimer';
 
 interface ClubSquadDrawerProps {
   room: RoomStateDTO;
   initialParticipantId: string | null;
   myParticipant: RoomParticipantDTO | null;
-  remainingSec: number;
+  serverOffsetMs: number;
   isBiddingOpen: boolean;
   canBidMin: boolean;
   biddingPending: boolean;
@@ -39,36 +41,11 @@ const GROUP_META: Record<PositionGroup, { title: string; badgeClass: string }> =
   FWD: { title: 'Forwards (FWD)', badgeClass: 'bg-rose-500/20 text-rose-300 border-rose-500/40' },
 };
 
-function PlayerAvatar({ p }: { p: PurchasedPlayerDTO['player'] }) {
-  if (p.photoUrl) {
-    return (
-      <img
-        src={p.photoUrl}
-        alt={p.name}
-        loading="lazy"
-        className="h-10 w-10 rounded-lg object-cover border border-white/15 shrink-0"
-      />
-    );
-  }
-  const initials = p.name
-    .split(' ')
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((s) => s[0])
-    .join('')
-    .toUpperCase();
-  return (
-    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/15 bg-[#080D14] font-display text-sm font-extrabold text-[#FFD700]">
-      {initials}
-    </div>
-  );
-}
-
 export function ClubSquadDrawer({
   room,
   initialParticipantId,
   myParticipant,
-  remainingSec,
+  serverOffsetMs,
   isBiddingOpen,
   canBidMin,
   biddingPending,
@@ -136,7 +113,18 @@ export function ClubSquadDrawer({
               </span>
               <span className="font-bold text-[#F8FAFC] truncate">{lot.player.displayName}</span>
               <span className="text-[#94A3B8] tabular-nums">
-                · {isBiddingOpen ? `${Math.ceil(remainingSec)}s` : room.state}
+                ·{' '}
+                <CompactCountdownText
+                  state={room.state}
+                  deadlineEpochMs={lot.deadlineEpochMs}
+                  remainingMsWhenPaused={lot.remainingMsWhenPaused}
+                  totalSec={
+                    lot.roundType === 'ACCELERATED'
+                      ? room.config.acceleratedTimerSeconds
+                      : room.config.timerSeconds
+                  }
+                  serverOffsetMs={serverOffsetMs}
+                />
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -349,17 +337,20 @@ export function ClubSquadDrawer({
                       className="absolute z-10 flex flex-col items-center"
                     >
                       <div
-                        className={`flex h-11 w-11 flex-col items-center justify-center rounded-xl border-2 bg-[#080D14]/90 ${
+                        className={`relative flex h-12 w-12 flex-col items-center justify-center rounded-xl border-2 bg-[#080D14]/90 overflow-hidden ${
                           assigned ? 'border-[#00E676]' : 'border-dashed border-white/30'
                         }`}
                       >
                         {assigned ? (
                           <>
-                            <span className="font-display text-base font-extrabold leading-none text-[#FFD700] tabular-nums">
-                              {assigned.player.player.ovr}
-                            </span>
-                            <span className="text-[8px] font-bold text-[#94A3B8]">
-                              {assigned.player.player.primaryPosition}
+                            <PlayerAvatar
+                              player={assigned.player.player}
+                              size="xs"
+                              rounded="full"
+                              className="h-7 w-7 border-white/25"
+                            />
+                            <span className="mt-0.5 font-display text-[10px] font-extrabold leading-none text-[#FFD700] tabular-nums">
+                              {assigned.player.player.ovr} {assigned.player.player.primaryPosition}
                             </span>
                           </>
                         ) : (
@@ -406,7 +397,7 @@ export function ClubSquadDrawer({
                             className="flex items-center justify-between gap-3 rounded-xl border border-white/5 bg-[#17212D] p-2.5 text-xs"
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
-                              <PlayerAvatar p={s.player} />
+                              <PlayerAvatar player={s.player} size="sm" />
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5 flex-wrap">
                                   <span className="font-display text-base font-extrabold text-[#FFD700] tabular-nums">

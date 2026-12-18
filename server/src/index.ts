@@ -6,6 +6,7 @@ import { getPrisma, disconnectPrisma } from './db/prisma.js';
 import { stopEmbeddedDatabase } from './db/pgliteServer.js';
 import { createAppServer } from './app.js';
 import { importFootballDatasets } from './db/datasetImporter.js';
+import { syncMediaAndPricingIfNeeded } from './db/applyMediaAndPricing.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -22,6 +23,8 @@ async function bootstrap() {
     console.log('Player table empty — running initial dataset import...');
     const report = await importFootballDatasets(prisma);
     console.log(`Imported ${report.totalImported} players.`);
+  } else {
+    await syncMediaAndPricingIfNeeded(prisma);
   }
 
   const port = Number(process.env.PORT || 4000);

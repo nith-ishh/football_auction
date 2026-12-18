@@ -3,10 +3,42 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'csv-parse/sync';
 import { PrismaClient } from '@prisma/client';
-import { CardTier, PlayerVersionType, PositionGroup, getPositionGroup, usdMillionsToCents } from '@faa/shared';
+import {
+  CardTier,
+  PlayerPriceCategory,
+  PlayerVersionType,
+  PositionGroup,
+  getPlayerCategoryBasePriceCents,
+  getPositionGroup,
+  usdMillionsToCents,
+} from '@faa/shared';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_RAW_DIR = path.resolve(__dirname, '..', '..', '..', 'data', 'raw');
+
+type VerifiedPhotoEntry = {
+  photoUrl: string;
+  photoSource: string;
+  photoAttribution: string;
+};
+
+function loadVerifiedPhotoMap(resolvedRawDir: string): Record<string, VerifiedPhotoEntry> {
+  const candidates = [
+    path.resolve(resolvedRawDir, '..', 'verified_player_photos.json'),
+    path.resolve(process.cwd(), 'data', 'verified_player_photos.json'),
+    path.resolve(__dirname, '..', '..', '..', 'data', 'verified_player_photos.json'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      try {
+        return JSON.parse(fs.readFileSync(p, 'utf-8'));
+      } catch {
+        return {};
+      }
+    }
+  }
+  return {};
+}
 
 export interface ImportReport {
   totalImported: number;
@@ -171,23 +203,35 @@ function classifyCardTier(ovr: number, versionType: PlayerVersionType, age: numb
   return 'BUDGET_PLAYER';
 }
 
-function computeBasePriceCents(ovr: number, versionType: PlayerVersionType): { base: number; market: number } {
-  let baseM = 1;
-  if (ovr >= 96) baseM = 30;
-  else if (ovr >= 93) baseM = 22;
-  else if (ovr >= 90) baseM = 16;
-  else if (ovr >= 88) baseM = 12;
-  else if (ovr >= 85) baseM = 8;
-  else if (ovr >= 82) baseM = 4.5;
-  else if (ovr >= 78) baseM = 2.5;
-  else baseM = 1;
+function computeBasePriceCents(
+  ovr: number,
+  versionType: PlayerVersionType,
+  cardTier: CardTier
+): { category: PlayerPriceCategory; base: number; market: number } {
+  const { category, basePriceCents } = getPlayerCategoryBasePriceCents({
+    versionType,
+    isLegend: versionType === 'LEGEND',
+    cardTier,
+    ovr,
+  });
 
-  if (versionType === 'LEGEND') baseM = Math.max(baseM, 14);
-  if (versionType === 'PRIME') baseM = Math.round(baseM * 1.15 * 2) / 2;
+  // Market value still reflects scarcity and OVR while starting auction base follows category rules ($5M/$2M)
+  let marketM = 4;
+  if (ovr >= 96) marketM = 110;
+  else if (ovr >= 93) marketM = 85;
+  else if (ovr >= 90) marketM = 65;
+  else if (ovr >= 88) marketM = 48;
+  else if (ovr >= 85) marketM = 30;
+  else if (ovr >= 82) marketM = 18;
+  else if (ovr >= 78) marketM = 9;
+  else marketM = 4;
 
-  const marketM = Math.round(baseM * 3.5 * 10) / 10;
+  if (versionType === 'LEGEND') marketM = Math.max(marketM, 50);
+  if (versionType === 'PRIME') marketM = Math.round(marketM * 1.15);
+
   return {
-    base: usdMillionsToCents(baseM),
+    category,
+    base: basePriceCents,
     market: usdMillionsToCents(marketM),
   };
 }
@@ -239,6 +283,7 @@ export async function importFootballDatasets(
     return report;
   }
 
+  const verifiedPhotos = loadVerifiedPhotoMap(resolvedDir);
   const playersToInsert: Array<any> = [];
   const seenIds = new Set<string>();
 
@@ -296,9 +341,10 @@ export async function importFootballDatasets(
           .map((s) => s.trim())
           .filter(Boolean);
 
-        const { base, market } = computeBasePriceCents(ovr, 'CURRENT');
         const era = '2020s Modern Era';
         const cardTier = classifyCardTier(ovr, 'CURRENT', age, era);
+        const { category, base, market } = computeBasePriceCents(ovr, 'CURRENT', cardTier);
+        const photoMeta = verifiedPhotos[id];
 
         playersToInsert.push({
           id,
@@ -325,7 +371,10 @@ export async function importFootballDatasets(
           sourceDataset: 'inboxpraveen/FIFA-Player-Recomendation',
           sourceLicense: 'MIT',
           externalUrl: eaUrl,
-          photoUrl: null,
+          photoUrl: photoMeta?.photoUrl ?? null,
+          photoSource: photoMeta?.photoSource ?? null,
+          photoAttribution: photoMeta?.photoAttribution ?? null,
+          priceCategory: category,
           basePriceCents: BigInt(base),
           marketValueCents: BigInt(market),
           pac,
@@ -394,10 +443,13 @@ export async function importFootballDatasets(
         const dri = parseIntSafe(row['Dribbling'], 84);
         const def = parseIntSafe(row['Defending'], 55);
         const phy = parseIntSafe(row['Phyiscality'], 78);
-        const { base, market } = computeBasePriceCents(ovr, 'LEGEND');
+        const cardTier = classifyCardTier(ovr, 'LEGEND', null, era);
+        const { category, base, market } = computeBasePriceCents(ovr, 'LEGEND', cardTier);
+        const legendId = `icon-${canonicalKey}`;
+        const photoMeta = verifiedPhotos[legendId];
 
         legendBestMap.set(canonicalKey, {
-          id: `icon-${canonicalKey}`,
+          id: legendId,
           canonicalKey,
           name,
           displayName: `${name} (Icon)`,
@@ -416,12 +468,15 @@ export async function importFootballDatasets(
           versionType: 'LEGEND',
           isLegend: true,
           isRetired: true,
-          cardTier: classifyCardTier(ovr, 'LEGEND', null, era),
+          cardTier,
           ratingSource: 'FUT 19 Icon Dataset',
           sourceDataset: 'kafagy/fifa-FUT-Data',
           sourceLicense: 'MIT',
           externalUrl: null,
-          photoUrl: null,
+          photoUrl: photoMeta?.photoUrl ?? null,
+          photoSource: photoMeta?.photoSource ?? null,
+          photoAttribution: photoMeta?.photoAttribution ?? null,
+          priceCategory: category,
           basePriceCents: BigInt(base),
           marketValueCents: BigInt(market),
           pac,
@@ -480,10 +535,13 @@ export async function importFootballDatasets(
         const dri = parseIntSafe(row['DRIBBLING'], 84);
         const def = parseIntSafe(row['DEFENDING'], 55);
         const phy = parseIntSafe(row['PHYSICAL'], 78);
-        const { base, market } = computeBasePriceCents(ovr, 'LEGEND');
+        const cardTier = classifyCardTier(ovr, 'LEGEND', null, era);
+        const { category, base, market } = computeBasePriceCents(ovr, 'LEGEND', cardTier);
+        const legendId = `icon-${canonicalKey}`;
+        const photoMeta = verifiedPhotos[legendId];
 
         legendBestMap.set(canonicalKey, {
-          id: `icon-${canonicalKey}`,
+          id: legendId,
           canonicalKey,
           name,
           displayName: `${name} (Icon)`,
@@ -502,12 +560,15 @@ export async function importFootballDatasets(
           versionType: 'LEGEND',
           isLegend: true,
           isRetired: true,
-          cardTier: classifyCardTier(ovr, 'LEGEND', null, era),
+          cardTier,
           ratingSource: 'FIFA 20 Icon Dataset',
           sourceDataset: 'kafagy/fifa-FUT-Data',
           sourceLicense: 'MIT',
           externalUrl: null,
-          photoUrl: null,
+          photoUrl: photoMeta?.photoUrl ?? null,
+          photoSource: photoMeta?.photoSource ?? null,
+          photoAttribution: photoMeta?.photoAttribution ?? null,
+          priceCategory: category,
           basePriceCents: BigInt(base),
           marketValueCents: BigInt(market),
           pac,
@@ -581,12 +642,15 @@ export async function importFootballDatasets(
         const dri = parseIntSafe(row['DRIBBLING'], 85);
         const def = parseIntSafe(row['DEFENDING'], 60);
         const phy = parseIntSafe(row['PHYSICAL'], 78);
-        const { base, market } = computeBasePriceCents(ovr, 'PRIME');
+        const cardTier = classifyCardTier(ovr, 'PRIME', null, pf.era);
+        const { category, base, market } = computeBasePriceCents(ovr, 'PRIME', cardTier);
         const club = row['CLUB']?.trim() || 'Classic Club';
         const league = row['LEAGUE']?.trim() || 'European Elite';
+        const primeId = `prime-${canonicalKey}`;
+        const photoMeta = verifiedPhotos[primeId];
 
         primeBestMap.set(canonicalKey, {
-          id: `prime-${canonicalKey}`,
+          id: primeId,
           canonicalKey,
           name,
           displayName: `${name} (${pf.season.split(' ')[0]} Prime)`,
@@ -605,12 +669,15 @@ export async function importFootballDatasets(
           versionType: 'PRIME',
           isLegend: false,
           isRetired: false,
-          cardTier: classifyCardTier(ovr, 'PRIME', null, pf.era),
+          cardTier,
           ratingSource: `${pf.file.replace('kafagy_', '').replace('.csv', '')} Peak Rating`,
           sourceDataset: 'kafagy/fifa-FUT-Data',
           sourceLicense: 'MIT',
           externalUrl: null,
-          photoUrl: null,
+          photoUrl: photoMeta?.photoUrl ?? null,
+          photoSource: photoMeta?.photoSource ?? null,
+          photoAttribution: photoMeta?.photoAttribution ?? null,
+          priceCategory: category,
           basePriceCents: BigInt(base),
           marketValueCents: BigInt(market),
           pac,

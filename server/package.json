@@ -9,6 +9,7 @@
     "db:generate": "prisma generate",
     "db:push": "tsx src/db/push.ts",
     "db:seed": "tsx src/db/seed.ts",
+    "db:sync-media": "tsx src/db/applyMediaAndPricing.ts",
     "test": "vitest run"
   },
   "dependencies": {

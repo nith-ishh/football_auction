@@ -15,6 +15,8 @@ import { apiFetch } from '../lib/api';
 import { useApp } from '../context/AppContext';
 import { PlayerCard } from '../components/PlayerCard';
 import { MoneyDisplay } from '../components/MoneyDisplay';
+import { PlayerAvatar } from '../components/PlayerAvatar';
+import { ClubCrestInline } from '../components/ClubBadge';
 
 export function PlayerDatabasePage() {
   const { globalShortlistIds, toggleGlobalShortlist } = useApp();
@@ -442,15 +444,21 @@ export function PlayerDatabasePage() {
                     <button
                       type="button"
                       onClick={() => void openInspector(p)}
-                      className="hover:text-[#00E676] text-left cursor-pointer"
+                      className="flex items-center gap-2 hover:text-[#00E676] text-left cursor-pointer"
                     >
-                      {p.displayName}
+                      <PlayerAvatar player={p} size="xs" />
+                      <span>{p.displayName}</span>
                     </button>
                   </td>
                   <td className="px-3 py-2.5 font-bold">{p.primaryPosition}</td>
                   <td className="px-3 py-2.5 text-[#94A3B8]">{p.versionType}</td>
                   <td className="px-3 py-2.5 text-[#94A3B8]">
-                    {p.club} · {p.league}
+                    <span className="inline-flex items-center gap-1.5">
+                      <ClubCrestInline clubName={p.club} size="xs" />
+                      <span>
+                        {p.club} · {p.league}
+                      </span>
+                    </span>
                   </td>
                   <td className="px-3 py-2.5">{p.nationality}</td>
                   <td className="px-3 py-2.5">
@@ -585,9 +593,12 @@ export function PlayerDatabasePage() {
                             : 'border-white/10 bg-[#17212D]'
                         }`}
                       >
-                        <div>
-                          <span className="font-bold text-[#F8FAFC]">{v.displayName}</span>
-                          <span className="ml-2 text-[#94A3B8]">{v.seasonLabel}</span>
+                        <div className="flex items-center gap-2">
+                          <PlayerAvatar player={v} size="xs" />
+                          <div>
+                            <span className="font-bold text-[#F8FAFC]">{v.displayName}</span>
+                            <span className="ml-2 text-[#94A3B8]">{v.seasonLabel}</span>
+                          </div>
                         </div>
                         <span className="font-display text-base font-extrabold text-[#FFD700] tabular-nums">
                           {v.ovr} {v.primaryPosition}
